@@ -8,7 +8,7 @@
 //!     [--source any|melody|top] [--min-distinct N]
 //!   top1/top10 = the source song ranked 1st / in the top 10; top1~/top10~ also accept a hit
 //!   whose matched passage is the identical melody in another score (duplicates, arrangements).
-//! musisearch import-pdmx --csv <PDMX.csv> --mxl-root <DIR> --out <DIR> [--limit N]
+//! musisearch import-pdmx --csv <PDMX.csv> --mxl-root <DIR> --out <DIR> [--limit N] [--allow-keyboard]
 
 use musisearch_engine::api::types;
 use musisearch_engine::ingest::pdmx::{PdmxImportOptions, import_pdmx};
@@ -16,7 +16,7 @@ use musisearch_engine::search::{Filters, QueryNote};
 use musisearch_engine::{Catalog, Mode, SearchOptions, SearchRequest, search};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: musisearch [--corpus DIR] <index | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute] [--source any|melody|top] [--min-distinct N] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N]>";
+const USAGE: &str = "usage: musisearch [--corpus DIR] <index | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute] [--source any|melody|top] [--min-distinct N] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N] [--allow-keyboard]>";
 
 /// Tiny deterministic PRNG (xorshift64*), so benchmarks are reproducible without extra deps.
 struct Rng(u64);
@@ -402,6 +402,7 @@ fn run_import_pdmx(args: &[String]) -> anyhow::Result<()> {
     let mut mxl_root: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut limit: Option<usize> = None;
+    let mut allow_keyboard = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -415,6 +416,7 @@ fn run_import_pdmx(args: &[String]) -> anyhow::Result<()> {
                         .parse()?,
                 );
             }
+            "--allow-keyboard" => allow_keyboard = true,
             other => anyhow::bail!("unknown argument '{other}'\n{USAGE}"),
         }
     }
@@ -423,6 +425,7 @@ fn run_import_pdmx(args: &[String]) -> anyhow::Result<()> {
         mxl_root: mxl_root.ok_or_else(|| anyhow::anyhow!("--mxl-root is required"))?,
         out: out.ok_or_else(|| anyhow::anyhow!("--out is required"))?,
         limit,
+        allow_keyboard,
     })?;
     stats.print_summary();
     Ok(())
