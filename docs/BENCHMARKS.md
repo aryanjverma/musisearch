@@ -35,6 +35,28 @@ Filter criteria (`musisearch import-pdmx`):
 
 All kept files were hard-linked (0 copies, 0 link/copy errors).
 
+### v2 Solo-Piano Filter (`pdmx-piano-v2-*`)
+
+The v2 importer tightens solo-piano filtering using every available signal and drops empty scores at import time (plus defense-in-depth skipping in `ingest::load_corpus_with_stats`):
+- **CSV MIDI programs (`tracks`):** `0..=5` classified as piano; `6..=8` (harpsichord, clavinet, celesta) and `16..=20` (organs) classified as keyboard and gated behind `--allow-keyboard` (off by default); all others rejected.
+- **MusicXML `<part-list>` & `<staves>`:** parses `<part-name>`, `<score-instrument><instrument-name>`, `<midi-instrument><midi-program>` (1-based) / `<midi-channel>` (channel 10 rejected), and `<attributes><staves>`. Rejects `> 2` parts or `> 2` total staves, numbered 2-piano/4-hands pairs (`Piano 1`/`Piano 2`, `Primo`/`Secondo`), non-piano names/programs, unnamed 1-staff scores (mostly ABC folk/fiddle tunes defaulting to GM program 0), and unnamed 2-part `(1, 1)` scores.
+- **Title, subtitle, tags, and vocal-line checks:** rejects non-piano instruments, multi-piano/4-hands/ensemble keywords, Spanish vocal harmony labels (`2da voz`, etc.), `leadsheet` and high-confidence non-piano tags (respecting explicit solo-piano overrides like `for piano` / `Piano Arr.`), and 1-staff scores with `n_lyrics >= 4` and `>= 50%` lyric-to-note ratio.
+- **Empty scores:** parses each candidate with `split_lines(&score)` and drops files yielding no line with `>= MIN_LINE_NOTES` (4) notes.
+
+| Corpus | Rows seen | Kept | Dropped: license | Dropped: duplicate | Dropped: parts/staves | Dropped: program | Dropped: inst. name | Dropped: title/tags | Dropped: missing path | Dropped: parse fail | Dropped: no usable lines |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `pdmx-piano-v2-1k` (`--limit 1000`)\* | 22,506 | 1,000 | 2,850 | 13,215 | 2,057 | 1,306 | 1,221 | 83 | 0 | 0 | 1 |
+| `pdmx-piano-v2-10k` (`--limit 10000`)\* | 163,468 | 10,000 | 20,173 | 93,415 | 15,975 | 9,457 | 13,147 | 528 | 2 | 0 | 9 |
+| `pdmx-piano-v2-all` | 254,077 | 16,105 | 31,221 | 145,502 | 24,765 | 14,725 | 20,892 | 852 | 3 | 0 | 12 |
+
+*\* For `--limit` runs, `rows seen` includes unconsumed tail candidates from the final 1,024-row parallel batch after hitting `--limit`.*
+
+All kept v2 files were hard-linked (0 copies, 0 missing files, 0 parse failures, 0 copy/link errors). Because v2 removes sparse monophonic folk tunes and vocal melody lines, per-song density rises sharply: `pdmx-piano-v2-1k` holds 6,077 lines / 1,026,075 notes (vs 3,582 / 638,434 in v1) and `pdmx-piano-v2-10k` holds 61,147 lines / 10,521,887 notes (vs 34,415 / 6,092,830 in v1), both with **0 failed and 0 empty scores**.
+
+Seeded precision/recall audit on `pdmx-piano-v2-all` vs v1 (`seed=123`, 100 random kept + 50 random v1→v2 dropped):
+- **Precision:** **99.0% (99/100 kept)**. Only 1 clear non-piano leak (`St. Thomas by Sonny Rollins`, 1-staff `Piano` tagged `altosax-stthomas-sonnyrollins`). (Round 1 on `seed=42` measured 95/100 before adding the 1-staff lyric ratio, `leadsheet`/instrument tag, and `2da voz` checks.)
+- **Estimated recall on v1 pool:** **~97.2%**. 49/50 sampled v1→v2 drops were true non-piano scores (45 unnamed ABC folk/fiddle tunes, 1 Soprano/Bass+Piano 3-staff score, 1 `Staff`/`Tempo Track` template, 1 lyric-heavy `Treble` vocal part, 1 `Drumset` disguised as GM program 0); 1/50 was a rare 4-staff solo piano work (`Gaspard de la nuit`, Ravel).
+
 ## 3. Ingestion & Index Size
 
 Parse failure rate across all three corpora was **0.00%** (every `.mxl` archive unpacked and parsed cleanly without hitting MusicXML parser errors).

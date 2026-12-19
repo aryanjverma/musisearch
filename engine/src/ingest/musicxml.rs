@@ -22,9 +22,33 @@ struct NoteBuilder {
     staff: Option<u8>,
 }
 
+/// Metadata extracted from a MusicXML `<part-list>` and part `<attributes><staves>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScorePartInfo {
+    pub id: String,
+    pub part_name: Option<String>,
+    pub part_abbreviation: Option<String>,
+    pub instrument_names: Vec<String>,
+    /// 1-based MIDI program numbers from `<midi-instrument><midi-program>`.
+    pub midi_programs: Vec<u16>,
+    /// 1-based MIDI channel numbers from `<midi-instrument><midi-channel>` (10 = percussion).
+    pub midi_channels: Vec<u16>,
+    /// Maximum `<attributes><staves>` value observed in this part (defaults to 1).
+    pub staves: u8,
+}
+
+/// Score-level title and part metadata extracted during MusicXML parsing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScoreMetadata {
+    pub work_title: Option<String>,
+    pub movement_title: Option<String>,
+    pub parts: Vec<ScorePartInfo>,
+}
+
 #[derive(Default)]
 struct PartState {
     index: u16,
+    id: String,
     divisions: f64,
     cursor: f64,
     measure_start: f64,
@@ -32,6 +56,7 @@ struct PartState {
     measure_max: f64,
     ordinal: u32,
     last_onset: f64,
+    staves: u8,
     /// (pitch, staff, voice) -> index into notes for an open tie.
     open_ties: FxHashMap<(u8, u8, String), usize>,
 }
@@ -54,6 +79,9 @@ struct Parser {
     stack: Vec<String>,
     text: String,
     part_names: FxHashMap<String, String>,
+    score_parts: FxHashMap<String, ScorePartInfo>,
+    score_part_order: Vec<String>,
+    part_staves: Vec<(String, u8)>,
     cur_score_part: Option<String>,
     creator_is_composer: bool,
     work_title: Option<String>,
@@ -139,6 +167,13 @@ fn beat_unit_quarters(unit: &str) -> Option<f64> {
 
 /// Parse a MusicXML (partwise) document.
 pub fn parse_musicxml(bytes: &[u8]) -> Result<ParsedScore, IngestError> {
+    parse_musicxml_with_parts(bytes).map(|(score, _)| score)
+}
+
+/// Parse a MusicXML (partwise) document, returning both the parsed score and part-list metadata.
+pub fn parse_musicxml_with_parts(
+    bytes: &[u8],
+) -> Result<(ParsedScore, ScoreMetadata), IngestError> {
     let src = decode(bytes);
     let mut reader = quick_xml::Reader::from_str(&src);
     let mut p = Parser::default();
@@ -197,7 +232,7 @@ pub fn parse_musicxml(bytes: &[u8]) -> Result<ParsedScore, IngestError> {
         .take()
         .ok_or_else(|| IngestError::Xml("no <score-partwise> root".into()))?;
     score.tempo = p.sound_tempo.or(p.metronome_tempo);
-    score.title = p.work_title.or(p.movement_title);
+    score.title = p.work_title.clone().or_else(|| p.movement_title.clone());
     if score.measure_labels.len() < score.measure_count as usize {
         for i in score.measure_labels.len()..score.measure_count as usize {
             score.measure_labels.push((i + 1).to_string());
@@ -206,7 +241,30 @@ pub fn parse_musicxml(bytes: &[u8]) -> Result<ParsedScore, IngestError> {
     score
         .notes
         .sort_by(|a, b| a.onset.total_cmp(&b.onset).then(a.pitch.cmp(&b.pitch)));
-    Ok(score)
+    let mut parts_meta: Vec<ScorePartInfo> = Vec::new();
+    if !p.part_staves.is_empty() {
+        for (id, staves) in p.part_staves {
+            let mut info = p.score_parts.remove(&id).unwrap_or_else(|| ScorePartInfo {
+                id: id.clone(),
+                ..Default::default()
+            });
+            info.staves = staves.max(1);
+            parts_meta.push(info);
+        }
+    } else {
+        for id in p.score_part_order {
+            if let Some(mut info) = p.score_parts.remove(&id) {
+                info.staves = info.staves.max(1);
+                parts_meta.push(info);
+            }
+        }
+    }
+    let meta = ScoreMetadata {
+        work_title: p.work_title,
+        movement_title: p.movement_title,
+        parts: parts_meta,
+    };
+    Ok((score, meta))
 }
 
 impl Parser {
@@ -237,7 +295,19 @@ impl Parser {
             "score-timewise" => {
                 return Err(IngestError::Unsupported("score-timewise MusicXML".into()));
             }
-            "score-part" => self.cur_score_part = attr(e, "id"),
+            "score-part" => {
+                let id = attr(e, "id");
+                if let Some(ref pid) = id {
+                    self.score_part_order.push(pid.clone());
+                    self.score_parts
+                        .entry(pid.clone())
+                        .or_insert_with(|| ScorePartInfo {
+                            id: pid.clone(),
+                            ..Default::default()
+                        });
+                }
+                self.cur_score_part = id;
+            }
             "creator" => self.creator_is_composer = attr(e, "type").as_deref() == Some("composer"),
             "part" => {
                 let Some(score) = self.score.as_mut() else {
@@ -248,13 +318,14 @@ impl Parser {
                     .part_names
                     .get(&id)
                     .cloned()
-                    .or(Some(id))
-                    .filter(|s| !s.is_empty());
+                    .or_else(|| (!id.is_empty()).then_some(id.clone()));
                 let index = score.parts.len() as u16;
                 score.parts.push(PartInfo { name, track: None });
                 self.part = Some(PartState {
                     index,
+                    id,
                     divisions: 1.0,
+                    staves: 1,
                     ..Default::default()
                 });
             }
@@ -348,7 +419,51 @@ impl Parser {
                 if let Some(id) = self.cur_score_part.clone()
                     && !t.is_empty()
                 {
-                    self.part_names.insert(id, t.to_string());
+                    let normalized = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                    self.part_names.insert(id.clone(), normalized.clone());
+                    if let Some(sp) = self.score_parts.get_mut(&id) {
+                        sp.part_name = Some(normalized);
+                    }
+                }
+            }
+            "part-abbreviation" => {
+                if let Some(id) = self.cur_score_part.clone()
+                    && !t.is_empty()
+                    && let Some(sp) = self.score_parts.get_mut(&id)
+                {
+                    sp.part_abbreviation = Some(t.split_whitespace().collect::<Vec<_>>().join(" "));
+                }
+            }
+            "instrument-name" if parent == Some("score-instrument") => {
+                if let Some(id) = self.cur_score_part.clone()
+                    && !t.is_empty()
+                    && let Some(sp) = self.score_parts.get_mut(&id)
+                {
+                    sp.instrument_names
+                        .push(t.split_whitespace().collect::<Vec<_>>().join(" "));
+                }
+            }
+            "midi-program" if parent == Some("midi-instrument") => {
+                if let Some(id) = self.cur_score_part.clone()
+                    && let Ok(prog) = t.parse::<u16>()
+                    && let Some(sp) = self.score_parts.get_mut(&id)
+                {
+                    sp.midi_programs.push(prog);
+                }
+            }
+            "midi-channel" if parent == Some("midi-instrument") => {
+                if let Some(id) = self.cur_score_part.clone()
+                    && let Ok(ch) = t.parse::<u16>()
+                    && let Some(sp) = self.score_parts.get_mut(&id)
+                {
+                    sp.midi_channels.push(ch);
+                }
+            }
+            "staves" if parent == Some("attributes") => {
+                if let (Some(ps), Ok(n)) = (self.part.as_mut(), t.parse::<u8>())
+                    && n > 0
+                {
+                    ps.staves = ps.staves.max(n);
                 }
             }
             "divisions" => {
@@ -469,7 +584,11 @@ impl Parser {
                     }
                 }
             }
-            "part" => self.part = None,
+            "part" => {
+                if let Some(ps) = self.part.take() {
+                    self.part_staves.push((ps.id, ps.staves.max(1)));
+                }
+            }
             _ => {}
         }
     }
@@ -671,5 +790,31 @@ mod tests {
     fn rejects_non_musicxml() {
         assert!(parse_musicxml(b"<html><body/></html>").is_err());
         assert!(parse_musicxml(b"<score-partwise><part>").is_err());
+    }
+
+    #[test]
+    fn parses_part_list_and_staves_metadata() {
+        let xml = doc(
+            r#"<part id="P1"><measure number="1"><attributes><divisions>1</divisions><staves>2</staves></attributes>
+               <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part>"#,
+            r#"<score-part id="P1">
+                 <part-name>Grand
+Piano</part-name>
+                 <part-abbreviation>Pno.</part-abbreviation>
+                 <score-instrument id="P1-I1"><instrument-name>Acoustic Grand Piano</instrument-name></score-instrument>
+                 <midi-instrument id="P1-I1"><midi-channel>1</midi-channel><midi-program>1</midi-program></midi-instrument>
+               </score-part>"#,
+        );
+        let (_, meta) = parse_musicxml_with_parts(xml.as_bytes()).unwrap();
+        assert_eq!(meta.work_title.as_deref(), Some("Test & Piece"));
+        assert_eq!(meta.parts.len(), 1);
+        let p = &meta.parts[0];
+        assert_eq!(p.id, "P1");
+        assert_eq!(p.part_name.as_deref(), Some("Grand Piano"));
+        assert_eq!(p.part_abbreviation.as_deref(), Some("Pno."));
+        assert_eq!(p.instrument_names, vec!["Acoustic Grand Piano"]);
+        assert_eq!(p.midi_channels, vec![1]);
+        assert_eq!(p.midi_programs, vec![1]);
+        assert_eq!(p.staves, 2);
     }
 }

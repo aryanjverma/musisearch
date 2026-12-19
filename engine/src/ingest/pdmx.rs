@@ -1,5 +1,9 @@
 //! PDMX dataset importer (`PDMX.csv` + extracted `.mxl` tree -> corpus dir + `.meta.json`).
 
+use super::lines::split_lines;
+use super::musicxml::{ScoreMetadata, ScorePartInfo, parse_musicxml_with_parts};
+use super::mxl::read_mxl;
+use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -12,6 +16,8 @@ pub struct PdmxImportOptions {
     pub mxl_root: PathBuf,
     pub out: PathBuf,
     pub limit: Option<usize>,
+    /// Allow non-piano keyboard instruments (harpsichord, organ, celesta, clavichord, clavinet).
+    pub allow_keyboard: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,10 +26,14 @@ pub struct PdmxImportStats {
     pub rows_kept: usize,
     pub dropped_license_conflict: usize,
     pub dropped_duplicate: usize,
-    pub dropped_track_count: usize,
-    pub dropped_not_piano: usize,
+    pub dropped_too_many_parts: usize,
+    pub dropped_non_piano_program: usize,
+    pub dropped_non_piano_instrument_name: usize,
+    pub dropped_non_piano_title_keyword: usize,
     pub dropped_missing_mxl_path: usize,
     pub dropped_missing_mxl_file: usize,
+    pub dropped_parse_failure: usize,
+    pub dropped_no_usable_lines: usize,
     pub dropped_copy_error: usize,
     pub hard_linked: usize,
     pub copied: usize,
@@ -31,31 +41,102 @@ pub struct PdmxImportStats {
 }
 
 impl PdmxImportStats {
-    pub fn print_summary(&self) {
-        let total_dropped = self.dropped_license_conflict
+    pub fn total_dropped(&self) -> usize {
+        self.dropped_license_conflict
             + self.dropped_duplicate
-            + self.dropped_track_count
-            + self.dropped_not_piano
+            + self.dropped_too_many_parts
+            + self.dropped_non_piano_program
+            + self.dropped_non_piano_instrument_name
+            + self.dropped_non_piano_title_keyword
             + self.dropped_missing_mxl_path
             + self.dropped_missing_mxl_file
-            + self.dropped_copy_error;
+            + self.dropped_parse_failure
+            + self.dropped_no_usable_lines
+            + self.dropped_copy_error
+    }
+
+    pub fn print_summary(&self) {
         println!(
             "PDMX import summary{}:",
-            if self.hit_limit { " (stopped at --limit)" } else { "" }
+            if self.hit_limit {
+                " (stopped at --limit)"
+            } else {
+                ""
+            }
         );
-        println!("  rows seen:                {:>7}", self.rows_seen);
-        println!("  rows kept:                {:>7}", self.rows_kept);
-        println!("    hard-linked:            {:>7}", self.hard_linked);
-        println!("    copied:                 {:>7}", self.copied);
-        println!("  rows dropped:             {:>7}", total_dropped);
-        println!("    license conflict:       {:>7}", self.dropped_license_conflict);
-        println!("    duplicate:              {:>7}", self.dropped_duplicate);
-        println!("    track count not 1-2:    {:>7}", self.dropped_track_count);
-        println!("    not solo piano:         {:>7}", self.dropped_not_piano);
-        println!("    missing mxl path:       {:>7}", self.dropped_missing_mxl_path);
-        println!("    missing mxl file:       {:>7}", self.dropped_missing_mxl_file);
-        println!("    copy/link error:        {:>7}", self.dropped_copy_error);
+        println!("  rows seen:                        {:>7}", self.rows_seen);
+        println!("  rows kept:                        {:>7}", self.rows_kept);
+        println!("    hard-linked:                    {:>7}", self.hard_linked);
+        println!("    copied:                         {:>7}", self.copied);
+        println!(
+            "  rows dropped:                     {:>7}",
+            self.total_dropped()
+        );
+        println!(
+            "    license conflict:               {:>7}",
+            self.dropped_license_conflict
+        );
+        println!(
+            "    duplicate:                      {:>7}",
+            self.dropped_duplicate
+        );
+        println!(
+            "    too many parts/staves:          {:>7}",
+            self.dropped_too_many_parts
+        );
+        println!(
+            "    non-piano by program:           {:>7}",
+            self.dropped_non_piano_program
+        );
+        println!(
+            "    non-piano by instrument name:   {:>7}",
+            self.dropped_non_piano_instrument_name
+        );
+        println!(
+            "    non-piano by title keyword:     {:>7}",
+            self.dropped_non_piano_title_keyword
+        );
+        println!(
+            "    missing mxl path:               {:>7}",
+            self.dropped_missing_mxl_path
+        );
+        println!(
+            "    missing mxl file:               {:>7}",
+            self.dropped_missing_mxl_file
+        );
+        println!(
+            "    parse failure:                  {:>7}",
+            self.dropped_parse_failure
+        );
+        println!(
+            "    no usable lines:                {:>7}",
+            self.dropped_no_usable_lines
+        );
+        println!(
+            "    copy/link error:                {:>7}",
+            self.dropped_copy_error
+        );
     }
+}
+
+/// High-level instrument classification used by the solo-piano filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstrumentClass {
+    Piano,
+    Keyboard,
+    NonPiano,
+    Unknown,
+}
+
+/// Specific reason a candidate row was rejected by the solo-piano filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterDropReason {
+    TooManyParts,
+    NonPianoProgram,
+    NonPianoInstrumentName,
+    NonPianoTitleKeyword,
+    ParseFailure,
+    NoUsableLines,
 }
 
 #[derive(Debug, Serialize)]
@@ -67,10 +148,1082 @@ struct SidecarMeta {
     genres: Vec<String>,
 }
 
+/// Classify a 0-based General MIDI program number (0..=127).
+pub fn classify_gm_program(program_zero_based: u16) -> InstrumentClass {
+    match program_zero_based {
+        // Acoustic Grand, Bright Acoustic, Electric Grand, Honky-tonk, EP1, EP2
+        0..=5 => InstrumentClass::Piano,
+        // Harpsichord, Clavinet, Celesta
+        6..=8 => InstrumentClass::Keyboard,
+        // Drawbar, Percussive, Rock, Church, Reed Organ
+        16..=20 => InstrumentClass::Keyboard,
+        _ => InstrumentClass::NonPiano,
+    }
+}
+
+/// Normalize text for token/phrase matching: lowercase, convert non-alphanumeric separators
+/// to single spaces (keeping letters/digits from ASCII and Unicode).
+fn normalize_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for c in raw.chars() {
+        let lower = c.to_ascii_lowercase();
+        if lower.is_alphanumeric() {
+            out.push(lower);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    if prev_space && !out.is_empty() {
+        out.pop();
+    }
+    out
+}
+
+/// Check whether `haystack` (already normalized with single spaces) contains `phrase` on word boundaries.
+fn contains_phrase(haystack: &str, phrase: &str) -> bool {
+    if haystack.is_empty() || phrase.is_empty() {
+        return false;
+    }
+    let hb = haystack.as_bytes();
+    let pb = phrase.as_bytes();
+    if pb.len() > hb.len() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(phrase) {
+        let pos = start + rel;
+        let end = pos + pb.len();
+        let left_ok = pos == 0 || hb[pos - 1] == b' ';
+        let right_ok = end == hb.len() || hb[end] == b' ';
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+        if start >= hb.len() {
+            break;
+        }
+    }
+    false
+}
+
+/// Multi-word non-piano instrument phrases in part/instrument names.
+const NON_PIANO_NAME_PHRASES: &[&str] = &[
+    "double bass",
+    "acoustic bass",
+    "electric bass",
+    "upright bass",
+    "bass guitar",
+    "bass clarinet",
+    "bass trombone",
+    "bass voice",
+    "bass i",
+    "bass ii",
+    "english horn",
+    "cor anglais",
+    "french horn",
+    "flauto di pan",
+    "pan flute",
+    "pan pipe",
+    "tin whistle",
+    "steel drum",
+    "steel pan",
+    "hand clap",
+    "bass drum",
+    "snare drum",
+    "snare line",
+    "hi hat",
+    "ride cymbal",
+    "crash cymbal",
+    "choir aahs",
+    "string ensemble",
+    "solo treble",
+    "treble voice",
+    "tenor lead",
+    "bari bass",
+    "four hands",
+    "4 hands",
+    "six hands",
+    "6 hands",
+    "two pianos",
+    "2 pianos",
+    "piano 2",
+    "pno 2",
+    "piano ii",
+    "piano iii",
+    "piano iv",
+];
+
+/// Single-word non-piano instrument / vocal / ensemble tokens in part/instrument names.
+const NON_PIANO_NAME_TOKENS: &[&str] = &[
+    // Strings
+    "violin",
+    "violino",
+    "violine",
+    "violon",
+    "viola",
+    "alto",
+    "cello",
+    "violoncello",
+    "contrabass",
+    "fiddle",
+    "guitar",
+    "guitare",
+    "gitarre",
+    "guitarra",
+    "ukulele",
+    "uke",
+    "banjo",
+    "mandolin",
+    "mandola",
+    "lute",
+    "sitar",
+    "harp",
+    "harpe",
+    "harfe",
+    "koto",
+    "shamisen",
+    "balalaika",
+    "oud",
+    "bouzouki",
+    "zither",
+    "dulcimer",
+    "lyre",
+    "strings",
+    "string",
+    "arco",
+    "pizzicato",
+    "pizz",
+    // Woodwinds
+    "flute",
+    "flauto",
+    "flöte",
+    "flote",
+    "piccolo",
+    "recorder",
+    "blockflöte",
+    "fife",
+    "whistle",
+    "ocarina",
+    "clarinet",
+    "klarinette",
+    "clarinetto",
+    "clarinette",
+    "oboe",
+    "hautbois",
+    "bassoon",
+    "fagott",
+    "fagotto",
+    "basson",
+    "contrabassoon",
+    "sax",
+    "saxophone",
+    "saxophon",
+    "panpipe",
+    "panpipes",
+    "bagpipe",
+    "bagpipes",
+    "shakuhachi",
+    "duduk",
+    "melodica",
+    "kazoo",
+    "woodwind",
+    "woodwinds",
+    // Brass
+    "trumpet",
+    "trompete",
+    "trompette",
+    "tromba",
+    "cornet",
+    "flugelhorn",
+    "horn",
+    "waldhorn",
+    "trombone",
+    "posaune",
+    "tuba",
+    "euphonium",
+    "sousaphone",
+    "brass",
+    "bugle",
+    // Percussion / Drums
+    "drum",
+    "drums",
+    "drumset",
+    "drumkit",
+    "snare",
+    "timpani",
+    "cymbal",
+    "cymbals",
+    "hihat",
+    "kick",
+    "tom",
+    "toms",
+    "bongo",
+    "conga",
+    "djembe",
+    "marimba",
+    "xylophone",
+    "vibraphone",
+    "glockenspiel",
+    "chime",
+    "chimes",
+    "bell",
+    "bells",
+    "cowbell",
+    "tambourine",
+    "triangle",
+    "woodblock",
+    "metronome",
+    "percussion",
+    "perc",
+    "clap",
+    "shaker",
+    "cajon",
+    "tabla",
+    "steelpan",
+    "kalimba",
+    "mbira",
+    "agogo",
+    "crasher",
+    "rimshot",
+    "cabasa",
+    "guiro",
+    "clave",
+    "claves",
+    "maracas",
+    "castanet",
+    "castanets",
+    // Vocal / Choir
+    "voice",
+    "voices",
+    "vocal",
+    "vocals",
+    "voix",
+    "gesang",
+    "stimme",
+    "sing",
+    "singer",
+    "singing",
+    "choir",
+    "chorus",
+    "chor",
+    "choral",
+    "satb",
+    "ssa",
+    "ssaa",
+    "ttbb",
+    "sab",
+    "soprano",
+    "sopran",
+    "mezzo",
+    "contralto",
+    "tenor",
+    "tenore",
+    "baritone",
+    "bariton",
+    "baryton",
+    "bari",
+    "basses",
+    "cantor",
+    "narrator",
+    "soloist",
+    "barbershop",
+    // Free reed / misc
+    "accordion",
+    "akkordeon",
+    "accordéon",
+    "harmonica",
+    "concertina",
+    "bandoneon",
+    "theremin",
+    "synth",
+    "synthesizer",
+    "lead",
+    "pad",
+    "orchestra",
+    "ensemble",
+    "duet",
+    "duo",
+    "trio",
+    "quartet",
+    "quintet",
+    "primo",
+    "secondo",
+];
+
+/// Keyboard instruments gated behind `--allow-keyboard`.
+const KEYBOARD_NAME_TOKENS: &[&str] = &[
+    "harpsichord",
+    "clavecin",
+    "cembalo",
+    "spinet",
+    "virginal",
+    "organ",
+    "orgel",
+    "orgue",
+    "hammond",
+    "harmonium",
+    "celesta",
+    "celeste",
+    "clavinet",
+    "clavichord",
+];
+
+/// Piano family names allowed by default.
+const PIANO_NAME_TOKENS: &[&str] = &[
+    "piano",
+    "pianos",
+    "pno",
+    "pf",
+    "klavier",
+    "klaver",
+    "clavier",
+    "pianoforte",
+    "fortepiano",
+    "rhodes",
+    "wurlitzer",
+    "keyboard",
+    "keyboards",
+];
+
+const PIANO_NAME_PHRASES: &[&str] = &[
+    "grand piano",
+    "acoustic piano",
+    "acoustic grand",
+    "bright piano",
+    "electric piano",
+    "honky tonk",
+    "digital piano",
+    "stage piano",
+    "felt piano",
+    "upright piano",
+    "wide suitcase",
+    "electric grand",
+];
+
+/// Classify a MusicXML `<part-name>`, `<score-instrument><instrument-name>`, or CSV track label.
+pub fn classify_instrument_name(name: &str) -> InstrumentClass {
+    let norm = normalize_text(name);
+    if norm.is_empty() || norm == "na" {
+        return InstrumentClass::Unknown;
+    }
+
+    // Reject explicit non-piano instruments/ensembles first (e.g. "Piano & Violin", "Voice and Piano").
+    for phrase in NON_PIANO_NAME_PHRASES {
+        if contains_phrase(&norm, phrase) {
+            return InstrumentClass::NonPiano;
+        }
+    }
+    let tokens: Vec<&str> = norm.split(' ').collect();
+    for tok in &tokens {
+        if NON_PIANO_NAME_TOKENS.contains(tok) {
+            return InstrumentClass::NonPiano;
+        }
+    }
+
+    // Check keyboard family (harpsichord, organ, celesta, clavichord, clavinet).
+    for tok in &tokens {
+        if KEYBOARD_NAME_TOKENS.contains(tok) {
+            return InstrumentClass::Keyboard;
+        }
+    }
+
+    // Check piano variants (including "Keyboard").
+    for phrase in PIANO_NAME_PHRASES {
+        if contains_phrase(&norm, phrase) {
+            return InstrumentClass::Piano;
+        }
+    }
+    for tok in &tokens {
+        if PIANO_NAME_TOKENS.contains(tok) {
+            return InstrumentClass::Piano;
+        }
+    }
+
+    // Exact "grand" (without "piano") is occasionally used as a part name.
+    if norm == "grand" {
+        return InstrumentClass::Piano;
+    }
+
+    InstrumentClass::Unknown
+}
+
+fn is_hand_label(name: &str) -> bool {
+    let norm = normalize_text(name);
+    matches!(
+        norm.as_str(),
+        "rh" | "lh"
+            | "r h"
+            | "l h"
+            | "right"
+            | "left"
+            | "right hand"
+            | "left hand"
+            | "main droite"
+            | "main gauche"
+            | "mano destra"
+            | "mano sinistra"
+            | "rechte hand"
+            | "linke hand"
+            | "md"
+            | "mg"
+            | "m d"
+            | "m g"
+            | "upper"
+            | "lower"
+            | "treble"
+            | "bass"
+            | "treble clef"
+            | "bass clef"
+            | "r"
+            | "l"
+    )
+}
+
+fn is_right_hand_label(name: &str) -> bool {
+    let norm = normalize_text(name);
+    matches!(
+        norm.as_str(),
+        "rh" | "r h" | "right" | "right hand" | "main droite" | "mano destra" | "rechte hand"
+            | "md" | "m d" | "upper" | "treble" | "treble clef" | "r"
+    )
+}
+
+fn is_left_hand_label(name: &str) -> bool {
+    let norm = normalize_text(name);
+    matches!(
+        norm.as_str(),
+        "lh" | "l h" | "left" | "left hand" | "main gauche" | "mano sinistra" | "linke hand"
+            | "mg" | "m g" | "lower" | "bass" | "bass clef" | "l"
+    )
+}
+
+fn is_second_piano_label(name: &str) -> bool {
+    let norm = normalize_text(name);
+    matches!(
+        norm.as_str(),
+        "piano 2" | "piano ii" | "pno 2" | "pno ii" | "pf 2" | "secondo" | "klavier 2"
+            | "keyboard 2"
+    )
+}
+
+fn is_numbered_piano_pair(a: &str, b: &str) -> bool {
+    let na = normalize_text(a);
+    let nb = normalize_text(b);
+    let p1 = matches!(
+        na.as_str(),
+        "piano 1" | "piano i" | "pno 1" | "pno i" | "pf 1" | "primo" | "klavier 1" | "keyboard 1"
+    );
+    let p2 = matches!(
+        nb.as_str(),
+        "piano 2" | "piano ii" | "pno 2" | "pno ii" | "pf 2" | "secondo" | "klavier 2"
+            | "keyboard 2"
+    );
+    let r1 = matches!(
+        nb.as_str(),
+        "piano 1" | "piano i" | "pno 1" | "pno i" | "pf 1" | "primo" | "klavier 1" | "keyboard 1"
+    );
+    let r2 = matches!(
+        na.as_str(),
+        "piano 2" | "piano ii" | "pno 2" | "pno ii" | "pf 2" | "secondo" | "klavier 2"
+            | "keyboard 2"
+    );
+    (p1 && p2) || (r1 && r2)
+}
+
+/// Returns Ok(class) if all CSV `tracks` tokens match piano (or keyboard when allowed).
+/// Otherwise returns the specific `FilterDropReason`.
+pub fn classify_csv_tracks(tracks: &str, allow_keyboard: bool) -> Result<InstrumentClass, FilterDropReason> {
+    let trimmed = tracks.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("na") {
+        return Err(FilterDropReason::NonPianoProgram);
+    }
+    let parts: Vec<&str> = trimmed
+        .split(['-', ',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Err(FilterDropReason::NonPianoProgram);
+    }
+    let mut saw_keyboard = false;
+    for tok in parts {
+        if let Ok(prog) = tok.parse::<u16>() {
+            match classify_gm_program(prog) {
+                InstrumentClass::Piano => {}
+                InstrumentClass::Keyboard => {
+                    if !allow_keyboard {
+                        return Err(FilterDropReason::NonPianoProgram);
+                    }
+                    saw_keyboard = true;
+                }
+                InstrumentClass::NonPiano | InstrumentClass::Unknown => {
+                    return Err(FilterDropReason::NonPianoProgram);
+                }
+            }
+        } else {
+            match classify_instrument_name(tok) {
+                InstrumentClass::Piano => {}
+                InstrumentClass::Keyboard => {
+                    if !allow_keyboard {
+                        return Err(FilterDropReason::NonPianoInstrumentName);
+                    }
+                    saw_keyboard = true;
+                }
+                InstrumentClass::NonPiano | InstrumentClass::Unknown => {
+                    return Err(FilterDropReason::NonPianoInstrumentName);
+                }
+            }
+        }
+    }
+    Ok(if saw_keyboard {
+        InstrumentClass::Keyboard
+    } else {
+        InstrumentClass::Piano
+    })
+}
+
+/// Backward-compatible helper: true iff `tracks` indicates solo piano (excluding harpsichord/clavinet/organ).
+pub fn is_solo_piano_tracks(tracks: &str) -> bool {
+    classify_csv_tracks(tracks, false).is_ok()
+}
+
+/// Always-rejected title phrases (multi-piano, 4-hands, ensembles, explicit X + piano duets).
+const TITLE_ALWAYS_REJECT_PHRASES: &[&str] = &[
+    "4 hands",
+    "four hands",
+    "4 hand",
+    "four hand",
+    "6 hands",
+    "six hands",
+    "2 pianos",
+    "two pianos",
+    "3 pianos",
+    "three pianos",
+    "4 pianos",
+    "piano duet",
+    "piano duo",
+    "piano trio",
+    "piano quartet",
+    "piano quintet",
+    "piano sextet",
+    "string quartet",
+    "string trio",
+    "woodwind quintet",
+    "brass quintet",
+    "marching band",
+    "concert band",
+    "brass band",
+    "jazz band",
+    "big band",
+    "full score",
+    "orchestral score",
+    "conductor score",
+    "vocal score",
+    "vocal part",
+    "vocal solo",
+    "for voice",
+    "for vocal",
+    "for vocals",
+    "solo voice",
+    "voice piano",
+    "piano voice",
+    "piano with vocal",
+    "piano with voice",
+    "vocal piano",
+    "piano vocal",
+    "satb",
+    "ssaa",
+    "ttbb",
+    "barbershop",
+    "lead sheet",
+    "leadsheet",
+    "1ra voz",
+    "2da voz",
+    "3ra voz",
+    "3era voz",
+    "primera voz",
+    "segunda voz",
+    "tercera voz",
+    "voix i",
+    "voix ii",
+    "primo",
+    "secondo",
+    "for harp",
+    "harp solo",
+    "harp part",
+    "harp version",
+    "harp arr",
+    "celtic harp",
+    "pedal harp",
+    "french horn",
+    "english horn",
+    "cor anglais",
+    "waldhorn",
+    "horn in f",
+    "horn solo",
+    "for horn",
+    "horn part",
+    "double bass",
+    "electric bass",
+    "bass guitar",
+    "bass voice",
+    "bass part",
+    "bass solo",
+    "bass clarinet",
+    "bass trombone",
+    "alto recorder",
+    "alto sax",
+    "alto saxophone",
+    "alto part",
+    "alto solo",
+    "for alto",
+    "tenor sax",
+    "tenor saxophone",
+    "tenor part",
+    "tenor solo",
+    "for tenor",
+    "soprano sax",
+    "soprano part",
+    "soprano solo",
+    "for soprano",
+    "baritone sax",
+    "baritone part",
+    "baritone solo",
+    "for baritone",
+    "soprano bass",
+    "tenor bass",
+    "alto bass",
+];
+
+/// Instrument words that signify a non-piano piece when appearing in titles (unless overridden by
+/// an explicit "for piano" / "piano arr" / "solo piano" marker).
+const TITLE_INSTRUMENT_TOKENS: &[&str] = &[
+    "flute",
+    "flauto",
+    "flöte",
+    "flote",
+    "piccolo",
+    "recorder",
+    "ocarina",
+    "panpipe",
+    "panpipes",
+    "bagpipe",
+    "bagpipes",
+    "violin",
+    "violino",
+    "violine",
+    "violon",
+    "viola",
+    "cello",
+    "violoncello",
+    "contrabass",
+    "guitar",
+    "guitare",
+    "gitarre",
+    "guitarra",
+    "ukulele",
+    "banjo",
+    "mandolin",
+    "lute",
+    "sitar",
+    "clarinet",
+    "klarinette",
+    "clarinetto",
+    "oboe",
+    "bassoon",
+    "fagott",
+    "fagotto",
+    "sax",
+    "saxophone",
+    "saxophon",
+    "trumpet",
+    "trompete",
+    "trompette",
+    "trombone",
+    "posaune",
+    "tuba",
+    "cornet",
+    "flugelhorn",
+    "euphonium",
+    "sousaphone",
+    "accordion",
+    "akkordeon",
+    "accordéon",
+    "harmonica",
+    "melodica",
+    "concertina",
+    "bandoneon",
+    "drum",
+    "drums",
+    "drumset",
+    "drumkit",
+    "snare",
+    "timpani",
+    "marimba",
+    "xylophone",
+    "vibraphone",
+    "glockenspiel",
+    "percussion",
+    "choir",
+    "chorus",
+    "soprano",
+    "mezzo",
+    "contralto",
+    "tenor",
+    "baritone",
+];
+
+/// Keyboard instrument keywords in titles (gated behind `--allow-keyboard`).
+const TITLE_KEYBOARD_TOKENS: &[&str] = &[
+    "harpsichord",
+    "clavecin",
+    "cembalo",
+    "spinet",
+    "virginal",
+    "organ",
+    "orgel",
+    "orgue",
+    "hammond",
+    "harmonium",
+    "celesta",
+    "celeste",
+    "clavinet",
+    "clavichord",
+];
+
+/// Explicit solo-piano arrangement markers that excuse a single instrument word in the title
+/// (e.g., "Cello Suite No. 6 Sarabande for Piano" or "Timmy Trumpet - Dumb (Piano Arr.)").
+const SOLO_PIANO_OVERRIDE_PHRASES: &[&str] = &[
+    "for piano",
+    "piano solo",
+    "solo piano",
+    "piano arr",
+    "arr for piano",
+    "arranged for piano",
+    "piano reduction",
+    "piano transcription",
+    "piano version",
+    "piano cover",
+    "easy piano",
+    "piano sheet",
+];
+
+/// Check title/subtitle text for explicit non-piano, duet/4-hands, or keyboard keywords.
+pub fn check_title_keywords(text: &str, allow_keyboard: bool) -> Result<(), FilterDropReason> {
+    let lower = text.to_ascii_lowercase();
+    let norm = normalize_text(text);
+    if norm.is_empty() {
+        return Ok(());
+    }
+
+    // 1. Always reject multi-piano, 4-hands, ensemble, and explicit X+piano patterns.
+    for phrase in TITLE_ALWAYS_REJECT_PHRASES {
+        if contains_phrase(&norm, phrase) {
+            return Err(FilterDropReason::NonPianoTitleKeyword);
+        }
+    }
+    // Check "<instr> +/and/&/with piano" or "piano +/and/&/with <instr>" explicitly.
+    for connector in ["+", "&", " and ", " with "] {
+        if lower.contains(connector) && lower.contains("piano") {
+            let tokens: Vec<&str> = norm.split(' ').collect();
+            let has_other_inst = tokens
+                .iter()
+                .any(|t| TITLE_INSTRUMENT_TOKENS.contains(t) || *t == "voice" || *t == "vocal" || *t == "harp" || *t == "horn" || *t == "alto" || *t == "bass");
+            if has_other_inst {
+                // Watch out for "(Drum and Bass) for Piano" where "and" is between Drum and Bass.
+                let is_drum_and_bass =
+                    contains_phrase(&norm, "drum and bass") && contains_phrase(&norm, "for piano");
+                if !is_drum_and_bass {
+                    return Err(FilterDropReason::NonPianoTitleKeyword);
+                }
+            }
+        }
+    }
+    // Check trailing/parenthesized voice part tags like "(Alto)", "- Alto", "(Bass)", "- Bass", "(Voice)".
+    for tag in ["(alto)", "(bass)", "(voice)", "(vocal)", "- alto", "- bass", ": alto", ": bass"] {
+        if lower.contains(tag) {
+            return Err(FilterDropReason::NonPianoTitleKeyword);
+        }
+    }
+
+    // 2. Check explicit solo-piano arrangement marker.
+    let has_solo_piano_override = SOLO_PIANO_OVERRIDE_PHRASES
+        .iter()
+        .any(|p| contains_phrase(&norm, p));
+
+    let tokens: Vec<&str> = norm.split(' ').collect();
+
+    // 3. Check keyboard keywords (Harpsichord / Organ / Celesta / Clavichord / Clavinet).
+    if !allow_keyboard
+        && !has_solo_piano_override
+        && tokens.iter().any(|t| TITLE_KEYBOARD_TOKENS.contains(t))
+    {
+        return Err(FilterDropReason::NonPianoTitleKeyword);
+    }
+
+    // 4. Check other instrument keywords unless title explicitly states it's a solo piano arrangement.
+    if !has_solo_piano_override && tokens.iter().any(|t| TITLE_INSTRUMENT_TOKENS.contains(t)) {
+        return Err(FilterDropReason::NonPianoTitleKeyword);
+    }
+
+    Ok(())
+}
+
+/// High-confidence non-piano / lead-sheet / vocal tags in PDMX CSV `tags` column.
+const NON_PIANO_TAG_SUBSTRINGS: &[&str] = &[
+    "leadsheet",
+    "lead-sheet",
+    "choirpractice",
+    "vocalpart",
+    "celticcello",
+    "jazztrumpet",
+    "soloflute",
+    "soloviolin",
+    "solocello",
+    "guitartab",
+    "alto-sax",
+    "saxophone",
+    "trombone",
+    "trumpet",
+    "clarinet",
+    "satb",
+];
+
+/// Check PDMX CSV `tags` for strong non-piano or lead-sheet signals (respecting solo-piano title overrides).
+pub fn check_tags_keywords(tags: &str, title_text: &str) -> Result<(), FilterDropReason> {
+    let tags_lower = tags.trim().to_ascii_lowercase();
+    if tags_lower.is_empty() || tags_lower == "na" {
+        return Ok(());
+    }
+    let title_norm = normalize_text(title_text);
+    let has_solo_piano_override = SOLO_PIANO_OVERRIDE_PHRASES
+        .iter()
+        .any(|p| contains_phrase(&title_norm, p));
+    if has_solo_piano_override {
+        return Ok(());
+    }
+    // Check explicit tag tokens for exact matches (e.g. flute, violin, cello, choir).
+    let tag_tokens: Vec<&str> = tags_lower
+        .split(['-', ',', ';', '_', ' '])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tag_tokens
+        .iter()
+        .any(|t| matches!(*t, "flute" | "violin" | "cello" | "choir" | "vocal" | "vocals" | "leadsheet" | "satb"))
+    {
+        return Err(FilterDropReason::NonPianoTitleKeyword);
+    }
+    for sub in NON_PIANO_TAG_SUBSTRINGS {
+        if tags_lower.contains(sub) {
+            return Err(FilterDropReason::NonPianoTitleKeyword);
+        }
+    }
+    Ok(())
+}
+
+/// Inspect a MusicXML part's `<part-name>`, `<score-instrument><instrument-name>`, and `<midi-instrument>` fields.
+fn inspect_part(part: &ScorePartInfo, allow_keyboard: bool) -> Result<InstrumentClass, FilterDropReason> {
+    // 1. Check MIDI channel & program (1-based in MusicXML!).
+    for &ch in &part.midi_channels {
+        if ch == 10 {
+            return Err(FilterDropReason::NonPianoProgram);
+        }
+    }
+    let mut saw_keyboard = false;
+    let mut saw_piano = false;
+    for &prog in &part.midi_programs {
+        if !(1..=128).contains(&prog) {
+            return Err(FilterDropReason::NonPianoProgram);
+        }
+        match classify_gm_program(prog - 1) {
+            InstrumentClass::Piano => saw_piano = true,
+            InstrumentClass::Keyboard => {
+                if !allow_keyboard {
+                    return Err(FilterDropReason::NonPianoProgram);
+                }
+                saw_keyboard = true;
+            }
+            InstrumentClass::NonPiano | InstrumentClass::Unknown => {
+                return Err(FilterDropReason::NonPianoProgram);
+            }
+        }
+    }
+
+    // 2. Check part-name & every instrument-name.
+    let mut name_piano = false;
+    let mut name_keyboard = false;
+    let mut names: Vec<&str> = Vec::new();
+    if let Some(ref pn) = part.part_name {
+        names.push(pn.as_str());
+    }
+    for inm in &part.instrument_names {
+        names.push(inm.as_str());
+    }
+    for name in names {
+        match classify_instrument_name(name) {
+            InstrumentClass::NonPiano => {
+                return Err(FilterDropReason::NonPianoInstrumentName);
+            }
+            InstrumentClass::Keyboard => {
+                if !allow_keyboard {
+                    return Err(FilterDropReason::NonPianoInstrumentName);
+                }
+                name_keyboard = true;
+            }
+            InstrumentClass::Piano => name_piano = true,
+            InstrumentClass::Unknown => {}
+        }
+    }
+
+    // Prefer explicit name classification over default MIDI program 1 (= GM 0).
+    if name_keyboard {
+        Ok(InstrumentClass::Keyboard)
+    } else if name_piano {
+        Ok(InstrumentClass::Piano)
+    } else if saw_keyboard {
+        Ok(InstrumentClass::Keyboard)
+    } else if saw_piano {
+        // Note: MIDI program alone without a part/instrument name stays Unknown for 1-staff
+        // disambiguation at the score level (ABC folk imports default to MIDI program 1).
+        Ok(InstrumentClass::Unknown)
+    } else {
+        Ok(InstrumentClass::Unknown)
+    }
+}
+
+/// Evaluate all MusicXML `<part-list>`, `<staves>`, and title evidence for solo piano.
+pub fn classify_musicxml_score(
+    meta: &ScoreMetadata,
+    allow_keyboard: bool,
+) -> Result<(), FilterDropReason> {
+    if meta.parts.is_empty() {
+        return Err(FilterDropReason::NoUsableLines);
+    }
+    let total_staves: usize = meta.parts.iter().map(|p| p.staves.max(1) as usize).sum();
+    if meta.parts.len() > 2 || total_staves > 2 {
+        return Err(FilterDropReason::TooManyParts);
+    }
+
+    // For 2-part, 2-staff scores, catch explicit 2-piano / 4-hands pairs as TooManyParts
+    // before per-part name classification marks "Piano 2"/"Primo"/"Secondo" as NonPiano.
+    if meta.parts.len() == 2 {
+        let p0_name = meta.parts[0].part_name.as_deref().unwrap_or("");
+        let p1_name = meta.parts[1].part_name.as_deref().unwrap_or("");
+        let p0_inst = meta.parts[0]
+            .instrument_names
+            .first()
+            .map(String::as_str)
+            .unwrap_or("");
+        let p1_inst = meta.parts[1]
+            .instrument_names
+            .first()
+            .map(String::as_str)
+            .unwrap_or("");
+        if is_numbered_piano_pair(p0_name, p1_name)
+            || is_numbered_piano_pair(p0_inst, p1_inst)
+            || is_second_piano_label(p0_name)
+            || is_second_piano_label(p1_name)
+        {
+            return Err(FilterDropReason::TooManyParts);
+        }
+    }
+
+    // Inspect each part's MIDI programs/channels and part/instrument names.
+    let mut classes = Vec::with_capacity(meta.parts.len());
+    for part in &meta.parts {
+        classes.push(inspect_part(part, allow_keyboard)?);
+    }
+
+    // Enforce part/stave shape + explicit piano evidence.
+    match (meta.parts.len(), total_staves) {
+        (1, 2) => {
+            // Canonical grand-staff piano. Unnamed 2-staff scores are accepted unless flagged
+            // by program/name/title checks above/below.
+        }
+        (1, 1) => {
+            // Single-staff scores require explicit piano (or keyboard when allowed) name evidence.
+            // This filters out the large pool of unnamed ABC folk/fiddle tunes whose default
+            // MIDI program is 0 (Acoustic Grand Piano).
+            if !matches!(
+                classes[0],
+                InstrumentClass::Piano | InstrumentClass::Keyboard
+            ) {
+                return Err(FilterDropReason::NonPianoInstrumentName);
+            }
+        }
+        (2, 2) => {
+            let p0_name = meta.parts[0].part_name.as_deref().unwrap_or("");
+            let p1_name = meta.parts[1].part_name.as_deref().unwrap_or("");
+            let p0_inst = meta.parts[0]
+                .instrument_names
+                .first()
+                .map(String::as_str)
+                .unwrap_or("");
+            let p1_inst = meta.parts[1]
+                .instrument_names
+                .first()
+                .map(String::as_str)
+                .unwrap_or("");
+
+            // Reject 2-piano / 4-hands pairs ("Piano 1" + "Piano 2", "Primo" + "Secondo").
+            if is_numbered_piano_pair(p0_name, p1_name)
+                || is_numbered_piano_pair(p0_inst, p1_inst)
+                || is_second_piano_label(p0_name)
+                || is_second_piano_label(p1_name)
+            {
+                return Err(FilterDropReason::TooManyParts);
+            }
+
+            // Require either both parts explicitly piano/keyboard OR a left/right hand pair.
+            let both_piano_or_kb = matches!(
+                classes[0],
+                InstrumentClass::Piano | InstrumentClass::Keyboard
+            ) && matches!(
+                classes[1],
+                InstrumentClass::Piano | InstrumentClass::Keyboard
+            );
+            let hand_pair = (is_right_hand_label(p0_name) && is_left_hand_label(p1_name))
+                || (is_left_hand_label(p0_name) && is_right_hand_label(p1_name))
+                || (is_right_hand_label(p0_inst) && is_left_hand_label(p1_inst))
+                || (is_left_hand_label(p0_inst) && is_right_hand_label(p1_inst));
+            let one_piano_one_hand = (matches!(
+                classes[0],
+                InstrumentClass::Piano | InstrumentClass::Keyboard
+            ) && (is_hand_label(p1_name) || is_hand_label(p1_inst)))
+                || (matches!(
+                    classes[1],
+                    InstrumentClass::Piano | InstrumentClass::Keyboard
+                ) && (is_hand_label(p0_name) || is_hand_label(p0_inst)));
+
+            // Reject "Bass" standalone paired with something non-hand/non-piano.
+            if !(both_piano_or_kb || hand_pair || one_piano_one_hand) {
+                return Err(FilterDropReason::NonPianoInstrumentName);
+            }
+        }
+        _ => return Err(FilterDropReason::TooManyParts),
+    }
+
+    // Also check MusicXML work/movement titles for instrument/4-hands keywords.
+    if let Some(ref wt) = meta.work_title {
+        check_title_keywords(wt, allow_keyboard)?;
+    }
+    if let Some(ref mt) = meta.movement_title {
+        check_title_keywords(mt, allow_keyboard)?;
+    }
+
+    Ok(())
+}
+
 /// Minimal RFC 4180 CSV record reader over a `BufRead`.
 /// Handles UTF-8 BOM (stripped by caller), quoted fields, escaped `""`, `\r\n`/`\n`,
 /// and embedded newlines inside quoted fields.
-fn read_csv_record<R: BufRead>(reader: &mut R, buf: &mut String) -> std::io::Result<Option<Vec<String>>> {
+fn read_csv_record<R: BufRead>(
+    reader: &mut R,
+    buf: &mut String,
+) -> std::io::Result<Option<Vec<String>>> {
     let mut record = Vec::new();
     let mut field = String::new();
     let mut in_quotes = false;
@@ -117,8 +1270,9 @@ fn read_csv_record<R: BufRead>(reader: &mut R, buf: &mut String) -> std::io::Res
             }
         }
         if !in_quotes {
-            // Skip completely blank lines.
-            if record.is_empty() && field.is_empty() && line.trim_end_matches(['\r', '\n']).is_empty()
+            if record.is_empty()
+                && field.is_empty()
+                && line.trim_end_matches(['\r', '\n']).is_empty()
             {
                 started = false;
                 continue;
@@ -140,30 +1294,6 @@ fn non_na(val: &str) -> Option<String> {
     } else {
         Some(t.to_string())
     }
-}
-
-/// Returns true iff `tracks` indicates solo piano: every dash-separated token is either
-/// a GM piano MIDI program number (0..=7) or a string containing "piano" (case-insensitive).
-pub fn is_solo_piano_tracks(tracks: &str) -> bool {
-    let trimmed = tracks.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("na") {
-        return false;
-    }
-    let parts: Vec<&str> = trimmed
-        .split(['-', ',', ';'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if parts.is_empty() {
-        return false;
-    }
-    parts.iter().all(|tok| {
-        if let Ok(prog) = tok.parse::<u32>() {
-            prog <= 7
-        } else {
-            tok.to_ascii_lowercase().contains("piano")
-        }
-    })
 }
 
 /// Parse dash/comma/semicolon-separated genres into lowercase deduplicated strings.
@@ -232,6 +1362,47 @@ fn link_or_copy(src: &Path, dst: &Path) -> std::io::Result<bool> {
     }
 }
 
+struct Candidate {
+    rel: PathBuf,
+    src: PathBuf,
+    title: Option<String>,
+    composer: Option<String>,
+    genres: Vec<String>,
+    n_notes: usize,
+    n_lyrics: usize,
+}
+
+fn validate_candidate(cand: &Candidate, allow_keyboard: bool) -> Result<(), FilterDropReason> {
+    let bytes = fs::read(&cand.src).map_err(|_| FilterDropReason::ParseFailure)?;
+    let xml = read_mxl(&bytes).map_err(|_| FilterDropReason::ParseFailure)?;
+    let (score, meta) =
+        parse_musicxml_with_parts(&xml).map_err(|_| FilterDropReason::ParseFailure)?;
+    classify_musicxml_score(&meta, allow_keyboard)?;
+    // Reject 1-staff scores where >=50% of notes carry lyrics (vocal melody / lead sheet lines).
+    if meta.parts.len() == 1
+        && meta.parts[0].staves.max(1) == 1
+        && cand.n_lyrics >= 4
+        && cand.n_lyrics.saturating_mul(2) >= cand.n_notes.max(1)
+    {
+        return Err(FilterDropReason::NonPianoInstrumentName);
+    }
+    if split_lines(&score).is_empty() {
+        return Err(FilterDropReason::NoUsableLines);
+    }
+    Ok(())
+}
+
+fn record_drop(stats: &mut PdmxImportStats, reason: FilterDropReason) {
+    match reason {
+        FilterDropReason::TooManyParts => stats.dropped_too_many_parts += 1,
+        FilterDropReason::NonPianoProgram => stats.dropped_non_piano_program += 1,
+        FilterDropReason::NonPianoInstrumentName => stats.dropped_non_piano_instrument_name += 1,
+        FilterDropReason::NonPianoTitleKeyword => stats.dropped_non_piano_title_keyword += 1,
+        FilterDropReason::ParseFailure => stats.dropped_parse_failure += 1,
+        FilterDropReason::NoUsableLines => stats.dropped_no_usable_lines += 1,
+    }
+}
+
 /// Filter `PDMX.csv` and materialize the solo-piano `.mxl` files and `.meta.json` sidecars.
 pub fn import_pdmx(opts: &PdmxImportOptions) -> anyhow::Result<PdmxImportStats> {
     let file = File::open(&opts.csv)
@@ -264,10 +1435,14 @@ pub fn import_pdmx(opts: &PdmxImportOptions) -> anyhow::Result<PdmxImportStats> 
     let i_n_tracks = need("n_tracks")?;
     let i_tracks = need("tracks")?;
     let i_title = cols.get("title").copied();
+    let i_subtitle = cols.get("subtitle").copied();
     let i_song_name = cols.get("song_name").copied();
     let i_composer = cols.get("composer_name").copied();
     let i_artist = cols.get("artist_name").copied();
     let i_genres = cols.get("genres").copied();
+    let i_tags = cols.get("tags").copied();
+    let i_n_notes = cols.get("n_notes").copied();
+    let i_n_lyrics = cols.get("n_lyrics").copied();
 
     fn get(row: &[String], idx: Option<usize>) -> &str {
         idx.and_then(|i| row.get(i))
@@ -277,74 +1452,145 @@ pub fn import_pdmx(opts: &PdmxImportOptions) -> anyhow::Result<PdmxImportStats> 
 
     fs::create_dir_all(&opts.out)?;
     let mut stats = PdmxImportStats::default();
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let batch_size = 1024usize;
+    let mut eof = false;
 
-    while let Some(row) = read_csv_record(&mut reader, &mut line_buf)? {
+    while !eof {
         if let Some(limit) = opts.limit
             && stats.rows_kept >= limit
         {
             stats.hit_limit = true;
             break;
         }
-        stats.rows_seen += 1;
 
-        if !is_true(get(&row, Some(i_no_lic))) {
-            stats.dropped_license_conflict += 1;
-            continue;
-        }
-        if !is_true(get(&row, Some(i_dedup))) {
-            stats.dropped_duplicate += 1;
-            continue;
-        }
-        let n_tracks = get(&row, Some(i_n_tracks)).trim().parse::<u32>().ok();
-        if !matches!(n_tracks, Some(1 | 2)) {
-            stats.dropped_track_count += 1;
-            continue;
-        }
-        if !is_solo_piano_tracks(get(&row, Some(i_tracks))) {
-            stats.dropped_not_piano += 1;
-            continue;
-        }
-        let Some(rel) = normalize_mxl_rel(get(&row, Some(i_mxl))) else {
-            stats.dropped_missing_mxl_path += 1;
-            continue;
-        };
-        let Some(src) = resolve_mxl_source(&opts.mxl_root, &rel) else {
-            stats.dropped_missing_mxl_file += 1;
-            continue;
-        };
+        // Fill a batch of CSV-eligible candidates while counting CSV-level drops in order.
+        candidates.clear();
+        while candidates.len() < batch_size {
+            let Some(row) = read_csv_record(&mut reader, &mut line_buf)? else {
+                eof = true;
+                break;
+            };
+            stats.rows_seen += 1;
 
-        let dst = opts.out.join(&rel);
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        match link_or_copy(&src, &dst) {
-            Ok(true) => stats.hard_linked += 1,
-            Ok(false) => stats.copied += 1,
-            Err(e) => {
-                tracing::warn!("failed to link/copy {} -> {}: {e}", src.display(), dst.display());
-                stats.dropped_copy_error += 1;
+            if !is_true(get(&row, Some(i_no_lic))) {
+                stats.dropped_license_conflict += 1;
                 continue;
             }
+            if !is_true(get(&row, Some(i_dedup))) {
+                stats.dropped_duplicate += 1;
+                continue;
+            }
+            let n_tracks = get(&row, Some(i_n_tracks)).trim().parse::<u32>().ok();
+            if !matches!(n_tracks, Some(1 | 2)) {
+                stats.dropped_too_many_parts += 1;
+                continue;
+            }
+            if let Err(reason) = classify_csv_tracks(get(&row, Some(i_tracks)), opts.allow_keyboard)
+            {
+                record_drop(&mut stats, reason);
+                continue;
+            }
+            let title_text = [
+                non_na(get(&row, i_title)),
+                non_na(get(&row, i_subtitle)),
+                non_na(get(&row, i_song_name)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+            if !title_text.is_empty()
+                && let Err(reason) = check_title_keywords(&title_text, opts.allow_keyboard)
+            {
+                record_drop(&mut stats, reason);
+                continue;
+            }
+            if let Err(reason) = check_tags_keywords(get(&row, i_tags), &title_text) {
+                record_drop(&mut stats, reason);
+                continue;
+            }
+            let Some(rel) = normalize_mxl_rel(get(&row, Some(i_mxl))) else {
+                stats.dropped_missing_mxl_path += 1;
+                continue;
+            };
+            let Some(src) = resolve_mxl_source(&opts.mxl_root, &rel) else {
+                stats.dropped_missing_mxl_file += 1;
+                continue;
+            };
+
+            let title = non_na(get(&row, i_title)).or_else(|| non_na(get(&row, i_song_name)));
+            let composer = non_na(get(&row, i_composer)).or_else(|| non_na(get(&row, i_artist)));
+            let genres = parse_genres(get(&row, i_genres));
+            let n_notes = get(&row, i_n_notes).trim().parse::<usize>().unwrap_or(0);
+            let n_lyrics = get(&row, i_n_lyrics).trim().parse::<usize>().unwrap_or(0);
+            candidates.push(Candidate {
+                rel,
+                src,
+                title,
+                composer,
+                genres,
+                n_notes,
+                n_lyrics,
+            });
         }
 
-        let title = non_na(get(&row, i_title)).or_else(|| non_na(get(&row, i_song_name)));
-        let composer = non_na(get(&row, i_composer)).or_else(|| non_na(get(&row, i_artist)));
-        let genres = parse_genres(get(&row, i_genres));
-        let meta = SidecarMeta {
-            title,
-            composer,
-            genres,
-        };
-        let stem = dst
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let sidecar = dst.with_file_name(format!("{stem}.meta.json"));
-        let mut w = BufWriter::new(File::create(&sidecar)?);
-        serde_json::to_writer(&mut w, &meta)?;
-        w.flush()?;
+        if candidates.is_empty() {
+            continue;
+        }
 
-        stats.rows_kept += 1;
+        // Validate .mxl part-list, staves, titles, and usable lines in parallel.
+        let verdicts: Vec<Result<(), FilterDropReason>> = candidates
+            .par_iter()
+            .map(|c| validate_candidate(c, opts.allow_keyboard))
+            .collect();
+
+        for (cand, verdict) in candidates.drain(..).zip(verdicts) {
+            if let Some(limit) = opts.limit
+                && stats.rows_kept >= limit
+            {
+                stats.hit_limit = true;
+                break;
+            }
+            if let Err(reason) = verdict {
+                record_drop(&mut stats, reason);
+                continue;
+            }
+
+            let dst = opts.out.join(&cand.rel);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            match link_or_copy(&cand.src, &dst) {
+                Ok(true) => stats.hard_linked += 1,
+                Ok(false) => stats.copied += 1,
+                Err(e) => {
+                    tracing::warn!(
+                        "failed to link/copy {} -> {}: {e}",
+                        cand.src.display(),
+                        dst.display()
+                    );
+                    stats.dropped_copy_error += 1;
+                    continue;
+                }
+            }
+
+            let meta = SidecarMeta {
+                title: cand.title,
+                composer: cand.composer,
+                genres: cand.genres,
+            };
+            let stem = dst
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let sidecar = dst.with_file_name(format!("{stem}.meta.json"));
+            let mut w = BufWriter::new(File::create(&sidecar)?);
+            serde_json::to_writer(&mut w, &meta)?;
+            w.flush()?;
+
+            stats.rows_kept += 1;
+        }
     }
 
     Ok(stats)
@@ -355,34 +1601,362 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    fn make_mxl_bytes(xml: &str) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("META-INF/container.xml", opts).unwrap();
+        w.write_all(
+            br#"<?xml version="1.0"?><container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        w.start_file("score.xml", opts).unwrap();
+        w.write_all(xml.as_bytes()).unwrap();
+        w.finish().unwrap().into_inner()
+    }
+
+    fn make_musicxml(part_list: &str, parts: &str, title: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <work><work-title>{title}</work-title></work>
+  <part-list>{part_list}</part-list>
+  {parts}
+</score-partwise>"#
+        )
+    }
+
+    fn four_notes(staves: u8) -> String {
+        let staves_xml = if staves > 1 {
+            format!("<staves>{staves}</staves>")
+        } else {
+            String::new()
+        };
+        format!(
+            r#"<measure number="1">
+  <attributes><divisions>1</divisions>{staves_xml}</attributes>
+  <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+  <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+  <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+  <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+</measure>"#
+        )
+    }
+
     #[test]
     fn csv_handles_quotes_escapes_and_newlines() {
         let data = "a,b,c\r\n1,\"hello, \"\"world\"\"\",\"line1\nline2\"\r\n3,NA,4\n";
         let mut r = BufReader::new(Cursor::new(data.as_bytes()));
         let mut buf = String::new();
-        assert_eq!(read_csv_record(&mut r, &mut buf).unwrap().unwrap(), vec!["a", "b", "c"]);
+        assert_eq!(
+            read_csv_record(&mut r, &mut buf).unwrap().unwrap(),
+            vec!["a", "b", "c"]
+        );
         assert_eq!(
             read_csv_record(&mut r, &mut buf).unwrap().unwrap(),
             vec!["1", "hello, \"world\"", "line1\nline2"]
         );
-        assert_eq!(read_csv_record(&mut r, &mut buf).unwrap().unwrap(), vec!["3", "NA", "4"]);
+        assert_eq!(
+            read_csv_record(&mut r, &mut buf).unwrap().unwrap(),
+            vec!["3", "NA", "4"]
+        );
         assert!(read_csv_record(&mut r, &mut buf).unwrap().is_none());
     }
 
     #[test]
-    fn solo_piano_and_genre_parsing() {
-        assert!(is_solo_piano_tracks("0"));
-        assert!(is_solo_piano_tracks("0-0"));
-        assert!(is_solo_piano_tracks("6"));
-        assert!(is_solo_piano_tracks("0-7"));
+    fn gm_program_and_track_classification() {
+        // Piano programs (0..=5)
+        for p in ["0", "0-0", "1", "2", "3", "4", "5", "0-5"] {
+            assert!(is_solo_piano_tracks(p), "expected piano for {p}");
+        }
+        // Keyboard programs (6, 7, 8, 16..=20) gated behind allow_keyboard
+        for p in ["6", "7", "8", "16", "19", "20"] {
+            assert!(!is_solo_piano_tracks(p), "expected rejected by default for {p}");
+            assert_eq!(
+                classify_csv_tracks(p, true),
+                Ok(InstrumentClass::Keyboard),
+                "expected keyboard allowed for {p}"
+            );
+        }
+        // Non-piano
+        for p in ["0-40", "0-91", "24", "40", "73", "NA", ""] {
+            assert!(!is_solo_piano_tracks(p), "expected non-piano for {p}");
+            assert!(classify_csv_tracks(p, true).is_err());
+        }
         assert!(is_solo_piano_tracks("Acoustic Grand Piano"));
-        assert!(!is_solo_piano_tracks("0-40"));
-        assert!(!is_solo_piano_tracks("0-91"));
-        assert!(!is_solo_piano_tracks("19"));
-        assert!(!is_solo_piano_tracks("NA"));
-        assert!(!is_solo_piano_tracks(""));
-        assert_eq!(parse_genres("Classical-Soundtrack-classical"), vec!["classical", "soundtrack"]);
+        assert!(is_solo_piano_tracks("Klavier"));
+        assert!(is_solo_piano_tracks("Electric Piano"));
+        assert!(is_solo_piano_tracks("Keyboard"));
+        assert!(!is_solo_piano_tracks("Harpsichord"));
+        assert_eq!(
+            classify_csv_tracks("Harpsichord", true),
+            Ok(InstrumentClass::Keyboard)
+        );
+        assert_eq!(
+            parse_genres("Classical-Soundtrack-classical"),
+            vec!["classical", "soundtrack"]
+        );
         assert_eq!(parse_genres("NA"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn instrument_name_classifier_variants() {
+        for pos in [
+            "Piano",
+            "Grand Piano",
+            "Klavier",
+            "Opretstående klaver",
+            "Pianoforte",
+            "Acoustic Piano",
+            "Acoustic Grand Piano",
+            "Bright Piano",
+            "Electric Piano",
+            "Piano, Wide Suitcase",
+            "Keyboard",
+        ] {
+            assert_eq!(
+                classify_instrument_name(pos),
+                InstrumentClass::Piano,
+                "expected Piano for '{pos}'"
+            );
+        }
+        for kb in [
+            "Harpsichord",
+            "Cembalo",
+            "Pipe Organ",
+            "Church Organ",
+            "Organ",
+            "Celesta",
+            "Clavichord",
+            "Clavinet",
+        ] {
+            assert_eq!(
+                classify_instrument_name(kb),
+                InstrumentClass::Keyboard,
+                "expected Keyboard for '{kb}'"
+            );
+        }
+        for neg in [
+            "Flute",
+            "Grade 7 Flute",
+            "Violin",
+            "Cello",
+            "Classical Guitar",
+            "Voice",
+            "Voice + Piano",
+            "Piano and Violin",
+            "Tenor I/II",
+            "Bass I/II",
+            "Tenor\nLead",
+            "Drumset",
+            "Snare Line",
+            "Flauto di Pan",
+            "Clarinet",
+            "Alto Sax",
+            "Trumpet",
+            "Accordion",
+            "Harp",
+            "Primo",
+            "Secondo",
+            "Piano 2",
+        ] {
+            assert_eq!(
+                classify_instrument_name(neg),
+                InstrumentClass::NonPiano,
+                "expected NonPiano for '{neg}'"
+            );
+        }
+    }
+
+    #[test]
+    fn title_keyword_filter_cases() {
+        // Positive piano titles
+        assert!(check_title_keywords("Moonlight Sonata Op. 27 No. 2", false).is_ok());
+        assert!(check_title_keywords("Cello Suite No. 6 Sarabande for Piano", false).is_ok());
+        assert!(check_title_keywords("Hark the voice of Jesus crying", false).is_ok());
+        assert!(check_title_keywords("Timmy Trumpet - Dumb (Piano Arr.)", false).is_ok());
+        assert!(check_title_keywords("Jumpup (Drum and Bass) for Piano", false).is_ok());
+
+        // Negative titles
+        assert_eq!(
+            check_title_keywords("Minor Scales and Arpeggios - Grade 7 Flute", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert_eq!(
+            check_title_keywords("Sonata for Voice + Piano", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert_eq!(
+            check_title_keywords("Lied for Voice and Piano", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert_eq!(
+            check_title_keywords("Symphony No. 5 (Piano 4 Hands)", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert_eq!(
+            check_title_keywords("Sonatine for Piano Four Hands", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert_eq!(
+            check_title_keywords("Sonata for 2 Pianos K.448", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert_eq!(
+            check_title_keywords("Gavotte (Piano Duet)", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert_eq!(
+            check_title_keywords("Theme from Schindler's List Solo Cello", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert_eq!(
+            check_title_keywords("Beethoven Piano Concerto No. 5 (4 hands: Secondo)", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+
+        // Keyboard gated behind allow_keyboard
+        assert_eq!(
+            check_title_keywords("Sonata for Harpsichord", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert!(check_title_keywords("Sonata for Harpsichord", true).is_ok());
+        assert_eq!(
+            check_title_keywords("Fugue for Organ", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert!(check_title_keywords("Fugue for Organ", true).is_ok());
+
+        // Spanish/vocal harmony parts and tags
+        assert_eq!(
+            check_title_keywords("HA NACIDO EL REDENTOR 2DA VOZ", false),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert_eq!(
+            check_tags_keywords("leadsheet-anthem-german", "Das Deutschlandlied"),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert_eq!(
+            check_tags_keywords("flute-scales-riam-grade", "Minor Scales"),
+            Err(FilterDropReason::NonPianoTitleKeyword)
+        );
+        assert!(
+            check_tags_keywords(
+                "arrange-hardstyle-timmytrumpet-edm",
+                "Timmy Trumpet - Dumb (Piano Arr.)"
+            )
+            .is_ok()
+        );
+        assert!(check_tags_keywords("bach-choralvorspiel", "Nun komm der Heiden Heiland").is_ok());
+    }
+
+    #[test]
+    fn musicxml_shape_and_part_classification() {
+        let p = |id: &str, pn: Option<&str>, inm: &[&str], progs: &[u16], staves: u8| ScorePartInfo {
+            id: id.into(),
+            part_name: pn.map(Into::into),
+            part_abbreviation: None,
+            instrument_names: inm.iter().map(|s| (*s).into()).collect(),
+            midi_programs: progs.to_vec(),
+            midi_channels: vec![],
+            staves,
+        };
+
+        // 1 part, 2 staves Piano -> OK
+        let grand = ScoreMetadata {
+            parts: vec![p("P1", Some("Grand Piano"), &["Piano"], &[1], 2)],
+            ..Default::default()
+        };
+        assert_eq!(classify_musicxml_score(&grand, false), Ok(()));
+
+        // 1 part, 1 staff named Piano -> OK (simple piece)
+        let simple = ScoreMetadata {
+            parts: vec![p("P1", Some("Piano"), &["Piano"], &[1], 1)],
+            ..Default::default()
+        };
+        assert_eq!(classify_musicxml_score(&simple, false), Ok(()));
+
+        // 1 part, 1 staff unnamed (ABC folk tune with default MIDI program 1) -> REJECT
+        let unnamed = ScoreMetadata {
+            parts: vec![p("P1", None, &[], &[1], 1)],
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_musicxml_score(&unnamed, false),
+            Err(FilterDropReason::NonPianoInstrumentName)
+        );
+
+        // 2 parts, 1 staff each: rh + lh -> OK
+        let rh_lh = ScoreMetadata {
+            parts: vec![
+                p("P1", Some("rh"), &["rh"], &[1], 1),
+                p("P2", Some("lh"), &["lh"], &[1], 1),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(classify_musicxml_score(&rh_lh, false), Ok(()));
+
+        // 2 parts, 1 staff each: Tenor I/II + Bass I/II with Grand Piano sound -> REJECT
+        let choir = ScoreMetadata {
+            parts: vec![
+                p("P1", Some("Tenor I/II"), &["Grand Piano"], &[1], 1),
+                p("P2", Some("Bass I/II"), &["Grand Piano"], &[1], 1),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_musicxml_score(&choir, false),
+            Err(FilterDropReason::NonPianoInstrumentName)
+        );
+
+        // 2 parts, 2 staves each (Piano 4 hands / 2 pianos) -> TooManyParts
+        let four_hands = ScoreMetadata {
+            parts: vec![
+                p("P1", Some("Piano"), &["Piano"], &[1], 2),
+                p("P2", Some("Piano"), &["Piano"], &[1], 2),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_musicxml_score(&four_hands, false),
+            Err(FilterDropReason::TooManyParts)
+        );
+
+        // 2 parts, 1 staff each: Piano 1 + Piano 2 -> TooManyParts
+        let two_pianos = ScoreMetadata {
+            parts: vec![
+                p("P1", Some("Piano 1"), &["Piano"], &[1], 1),
+                p("P2", Some("Piano 2"), &["Piano"], &[1], 1),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_musicxml_score(&two_pianos, false),
+            Err(FilterDropReason::TooManyParts)
+        );
+
+        // Voice + Piano (1 staff + 2 staves) -> TooManyParts
+        let voice_piano = ScoreMetadata {
+            parts: vec![
+                p("P1", Some("Voice"), &["Voice"], &[53], 1),
+                p("P2", Some("Piano"), &["Piano"], &[1], 2),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_musicxml_score(&voice_piano, false),
+            Err(FilterDropReason::TooManyParts)
+        );
+
+        // Harpsichord (MusicXML midi-program 7 -> GM 6) gated by allow_keyboard
+        let harpsichord = ScoreMetadata {
+            parts: vec![p("P1", Some("Harpsichord"), &["Harpsichord"], &[7], 2)],
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_musicxml_score(&harpsichord, false),
+            Err(FilterDropReason::NonPianoProgram)
+        );
+        assert_eq!(classify_musicxml_score(&harpsichord, true), Ok(()));
     }
 
     #[test]
@@ -402,35 +1976,84 @@ mod tests {
         let mxl_root = tmp.join("mxl");
         let sub = mxl_root.join("1").join("11");
         fs::create_dir_all(&sub).unwrap();
-        fs::write(sub.join("ok1.mxl"), b"fake-mxl-1").unwrap();
-        fs::write(sub.join("ok2.mxl"), b"fake-mxl-2").unwrap();
+
+        let piano_grand = make_mxl_bytes(&make_musicxml(
+            r#"<score-part id="P1"><part-name>Grand Piano</part-name><score-instrument id="P1-I1"><instrument-name>Piano</instrument-name></score-instrument><midi-instrument id="P1-I1"><midi-program>1</midi-program></midi-instrument></score-part>"#,
+            &format!(r#"<part id="P1">{}</part>"#, four_notes(2)),
+            "Prelude",
+        ));
+        let piano_simple = make_mxl_bytes(&make_musicxml(
+            r#"<score-part id="P1"><part-name>Piano</part-name></score-part>"#,
+            &format!(r#"<part id="P1">{}</part>"#, four_notes(1)),
+            "Waltz",
+        ));
+        let flute_mxl = make_mxl_bytes(&make_musicxml(
+            r#"<score-part id="P1"><part-name>Piano</part-name></score-part>"#,
+            &format!(r#"<part id="P1">{}</part>"#, four_notes(1)),
+            "Grade 7 Flute",
+        ));
+        let guitar_mxl = make_mxl_bytes(&make_musicxml(
+            r#"<score-part id="P1"><part-name>Classical Guitar</part-name></score-part>"#,
+            &format!(r#"<part id="P1">{}</part>"#, four_notes(1)),
+            "Etude",
+        ));
+        let empty_mxl = make_mxl_bytes(&make_musicxml(
+            r#"<score-part id="P1"><part-name>Piano</part-name></score-part>"#,
+            r#"<part id="P1"><measure number="1"><attributes><divisions>1</divisions><staves>2</staves></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part>"#,
+            "Too Short",
+        ));
+        let harpsichord_mxl = make_mxl_bytes(&make_musicxml(
+            r#"<score-part id="P1"><part-name>Harpsichord</part-name><midi-instrument id="P1-I1"><midi-program>7</midi-program></midi-instrument></score-part>"#,
+            &format!(r#"<part id="P1">{}</part>"#, four_notes(2)),
+            "Partita",
+        ));
+
+        fs::write(sub.join("ok1.mxl"), &piano_grand).unwrap();
+        fs::write(sub.join("ok2.mxl"), &piano_simple).unwrap();
+        fs::write(sub.join("flute.mxl"), &flute_mxl).unwrap();
+        fs::write(sub.join("guitar.mxl"), &guitar_mxl).unwrap();
+        fs::write(sub.join("empty.mxl"), &empty_mxl).unwrap();
+        fs::write(sub.join("bad.mxl"), b"not a zip file").unwrap();
+        fs::write(sub.join("hb.mxl"), &harpsichord_mxl).unwrap();
+
         let csv_path = tmp.join("PDMX.csv");
         let csv = concat!(
-            "mxl,subset:no_license_conflict,subset:deduplicated,n_tracks,tracks,title,song_name,composer_name,artist_name,genres\n",
-            "./mxl/1/11/ok1.mxl,True,True,2,0-0,\"Prelude, No. 1\",,J.S. Bach,,Classical-Baroque\n",
-            "./mxl/1/11/ok2.mxl,True,True,1,0,NA,Waltz,NA,Chopin,NA\n",
-            "./mxl/1/11/lic.mxl,False,True,1,0,X,,Y,,classical\n",
-            "./mxl/1/11/dup.mxl,True,False,1,0,X,,Y,,classical\n",
-            "./mxl/1/11/t3.mxl,True,True,3,0-0-0,X,,Y,,classical\n",
-            "./mxl/1/11/vln.mxl,True,True,2,0-40,X,,Y,,classical\n",
-            "./mxl/1/11/missing.mxl,True,True,1,0,X,,Y,,classical\n",
+            "mxl,subset:no_license_conflict,subset:deduplicated,n_tracks,tracks,title,subtitle,song_name,composer_name,artist_name,genres\n",
+            "./mxl/1/11/ok1.mxl,True,True,1,0,\"Prelude, No. 1\",,,J.S. Bach,,Classical-Baroque\n",
+            "./mxl/1/11/ok2.mxl,True,True,1,0,NA,,Waltz,NA,Chopin,NA\n",
+            "./mxl/1/11/lic.mxl,False,True,1,0,X,,,Y,,classical\n",
+            "./mxl/1/11/dup.mxl,True,False,1,0,X,,,Y,,classical\n",
+            "./mxl/1/11/t3.mxl,True,True,3,0-0-0,X,,,Y,,classical\n",
+            "./mxl/1/11/vln.mxl,True,True,2,0-40,X,,,Y,,classical\n",
+            "./mxl/1/11/flute.mxl,True,True,1,0,Minor Scales - Grade 7 Flute,,,Y,,classical\n",
+            "./mxl/1/11/guitar.mxl,True,True,1,0,Etude,,,Y,,classical\n",
+            "./mxl/1/11/empty.mxl,True,True,1,0,Too Short,,,Y,,classical\n",
+            "./mxl/1/11/bad.mxl,True,True,1,0,Bad,,,Y,,classical\n",
+            "./mxl/1/11/hb.mxl,True,True,1,6,Partita,,,Bach,,baroque\n",
+            "./mxl/1/11/missing.mxl,True,True,1,0,X,,,Y,,classical\n",
         );
         fs::write(&csv_path, csv).unwrap();
+
         let out = tmp.join("out");
         let stats = import_pdmx(&PdmxImportOptions {
-            csv: csv_path,
-            mxl_root,
+            csv: csv_path.clone(),
+            mxl_root: mxl_root.clone(),
             out: out.clone(),
             limit: None,
+            allow_keyboard: false,
         })
         .unwrap();
-        assert_eq!(stats.rows_seen, 7);
+        assert_eq!(stats.rows_seen, 12);
         assert_eq!(stats.rows_kept, 2);
         assert_eq!(stats.dropped_license_conflict, 1);
         assert_eq!(stats.dropped_duplicate, 1);
-        assert_eq!(stats.dropped_track_count, 1);
-        assert_eq!(stats.dropped_not_piano, 1);
-        assert_eq!(stats.dropped_missing_mxl_file, 1);
+        assert_eq!(stats.dropped_too_many_parts, 1);
+        assert_eq!(stats.dropped_non_piano_program, 2); // vln (0-40) + hb (6)
+        assert_eq!(stats.dropped_non_piano_title_keyword, 1); // flute
+        assert_eq!(stats.dropped_non_piano_instrument_name, 1); // guitar
+        assert_eq!(stats.dropped_no_usable_lines, 1); // empty
+        assert_eq!(stats.dropped_parse_failure, 1); // bad
+        assert_eq!(stats.dropped_missing_mxl_file, 1); // missing
 
         let m1: serde_json::Value =
             serde_json::from_slice(&fs::read(out.join("1/11/ok1.meta.json")).unwrap()).unwrap();
@@ -443,6 +2066,19 @@ mod tests {
         assert_eq!(m2["title"], "Waltz");
         assert_eq!(m2["composer"], "Chopin");
         assert_eq!(m2["genres"], serde_json::json!([]));
+
+        // With allow_keyboard = true, Harpsichord is kept too.
+        let out_kb = tmp.join("out_kb");
+        let stats_kb = import_pdmx(&PdmxImportOptions {
+            csv: csv_path,
+            mxl_root,
+            out: out_kb,
+            limit: None,
+            allow_keyboard: true,
+        })
+        .unwrap();
+        assert_eq!(stats_kb.rows_kept, 3);
+        assert_eq!(stats_kb.dropped_non_piano_program, 1);
 
         let _ = fs::remove_dir_all(&tmp);
     }
