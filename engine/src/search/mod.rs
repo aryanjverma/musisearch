@@ -4,6 +4,7 @@ pub mod align;
 pub mod candidates;
 pub mod filters;
 pub mod score;
+mod short;
 
 use crate::catalog::Catalog;
 use crate::config::*;
@@ -229,7 +230,11 @@ fn note_pairs(pairs: &[(usize, usize)], offset: usize) -> Vec<(usize, usize)> {
     out
 }
 
-fn median_diffs(aligned: &[(usize, usize)], q_pitches: &[u8], line_notes: &[crate::model::Note]) -> i32 {
+fn median_diffs(
+    aligned: &[(usize, usize)],
+    q_pitches: &[u8],
+    line_notes: &[crate::model::Note],
+) -> i32 {
     if aligned.is_empty() {
         return 0;
     }
@@ -378,16 +383,19 @@ pub fn search(
     let (hits, considered): (Vec<Hit>, usize) = if brute {
         let lines: Vec<&Line> = match &allowed {
             None => cat.lines.iter().collect(),
-            Some(mask) => cat
-                .lines
-                .iter()
-                .filter(|l| mask[l.id as usize])
-                .collect(),
+            Some(mask) => cat.lines.iter().filter(|l| mask[l.id as usize]).collect(),
         };
         let hits = lines
             .par_iter()
             .fold(
-                || (Vec::<Hit>::new(), align::SwScratch::default(), Vec::<u8>::new(), Vec::<usize>::new()),
+                || {
+                    (
+                        Vec::<Hit>::new(),
+                        align::SwScratch::default(),
+                        Vec::<u8>::new(),
+                        Vec::<usize>::new(),
+                    )
+                },
                 |(mut acc, mut sc, mut pbuf, mut nbuf), l| {
                     acc.extend(verify(
                         cat,
@@ -416,10 +424,25 @@ pub fn search(
         } else {
             &cat.interval_idx
         };
-        let cands = candidates::vote_filtered(index, &grams, allowed.as_deref(), q.pitches.len());
+        let mut cands =
+            candidates::vote_filtered(index, &grams, allowed.as_deref(), q.pitches.len());
+        // A complete exact diagonal already explains the query. Reserve the broader
+        // fallback for queries whose retained candidates have incomplete gram support.
+        if q.pitches.len() <= SHORT_QUERY_NOTES
+            && !cands.iter().any(|c| c.exact_votes as usize >= grams.len())
+        {
+            short::supplement(
+                index,
+                &q.pitches,
+                exact,
+                allowed.as_deref(),
+                &cat.lines,
+                &mut cands,
+            );
+        }
         let qlen = q.pitches.len() as i64;
         // Verify sequentially with a single L1-resident scratch buffer: avoids rayon dispatch
-        // overhead for <=300 tiny alignments and eliminates cross-query contention under load.
+        // overhead for tiny alignments and eliminates cross-query contention under load.
         let mut sc = align::SwScratch::default();
         let mut pbuf = Vec::new();
         let mut nbuf = Vec::new();
@@ -446,11 +469,22 @@ pub fn search(
     };
 
     let hits = score::rank(hits, max_per_song, limit);
+    let took_ms = t.elapsed().as_secs_f64() * 1000.0;
+    if took_ms > 1_000.0 {
+        tracing::warn!(
+            took_ms,
+            candidates = considered,
+            used_index = !brute,
+            request = ?req,
+            options = ?opts,
+            "slow melody search"
+        );
+    }
     Ok(SearchOutput {
         hits,
         query: q,
         mode: req.mode,
-        took_ms: t.elapsed().as_secs_f64() * 1000.0,
+        took_ms,
         candidates_considered: considered,
         used_index: !brute,
     })
@@ -534,5 +568,76 @@ mod tests {
         // gap in subject between interval pairs
         let p = note_pairs(&[(0, 0), (1, 2)], 10);
         assert_eq!(p, vec![(0, 10), (1, 11), (2, 13)]);
+    }
+
+    #[test]
+    fn complete_short_query_keeps_the_original_candidate_budget() {
+        let cat =
+            Catalog::build(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus"))
+                .unwrap();
+        let line = cat.lines.iter().find(|line| line.notes.len() >= 6).unwrap();
+        let notes: Vec<_> = line.notes[..6]
+            .iter()
+            .map(|note| (Some(note.pitch), 1.0))
+            .collect();
+        let req = SearchRequest::new(&notes, Mode::Any);
+        let query = prepare_query(&req.notes).unwrap();
+        let grams =
+            candidates::query_grams(&query.pitches, &query.ivals, false, IVAL_GRAM, ABS_GRAM);
+        let original =
+            candidates::vote_filtered(&cat.interval_idx, &grams, None, query.pitches.len());
+        assert!(
+            original
+                .iter()
+                .any(|candidate| candidate.exact_votes as usize >= grams.len())
+        );
+        let result = search(
+            &cat,
+            &req,
+            &SearchOptions {
+                force_index: true,
+                force_brute: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(result.candidates_considered, original.len());
+        assert!(!result.hits.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the external 10k corpus and a release build"]
+    fn repeated_noisy_query_has_bounded_scale_latency() {
+        let corpus = std::env::var("MUSISEARCH_SCALE_CORPUS")
+            .unwrap_or_else(|_| "C:/Users/aryan/musisearch-data/pdmx-piano-10k".into());
+        let cat = Catalog::build(std::path::Path::new(&corpus)).unwrap();
+        // Captured by the >1s diagnostic during a loaded benchmark run.
+        let notes = [
+            (Some(69), 0.25),
+            (Some(67), 0.25),
+            (Some(64), 0.75),
+            (Some(64), 0.75),
+            (Some(62), 0.25),
+            (Some(60), 0.75),
+            (Some(60), 0.25),
+            (Some(64), 0.75),
+        ];
+        let mut req = SearchRequest::new(&notes, Mode::Any);
+        req.limit = Some(10);
+        req.max_per_song = Some(1);
+        let opts = SearchOptions {
+            force_index: true,
+            force_brute: false,
+        };
+        let mut maximum: f64 = 0.0;
+        for _ in 0..20 {
+            let result = search(&cat, &req, &opts).unwrap();
+            assert!(result.candidates_considered <= MAX_CANDIDATES + SHORT_CANDIDATES);
+            maximum = maximum.max(result.took_ms);
+        }
+        println!("captured query: 20 repetitions, max {maximum:.3} ms");
+        assert!(
+            maximum < 200.0,
+            "max {maximum:.3} ms; check host suspension/load"
+        );
     }
 }

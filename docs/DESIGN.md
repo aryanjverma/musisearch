@@ -104,6 +104,42 @@ struct Posting { line:u32, pos:u32 }   // CSR layout: postings: Vec<Posting>, of
 - Brute force aligns whole lines and may return up to `maxPerSong` non-overlapping alignments per line.
 - When no filters are set, candidate generation and brute-force note counting skip building the per-song/per-line allow mask.
 
+### Short-query error-tolerant candidates
+
+For index searches of 4–8 notes (`SHORT_QUERY_NOTES = 8`), a bounded second
+retrieval pass supplements the original 300 candidates when none of their
+diagonals has exact support from every query gram. A completely supported
+diagonal keeps the original fast path and ranking. For every four-note
+window, it looks up the original key and keys obtained by correcting each note
+by -2, -1, +1 or +2 semitones. Changing an interior note updates both adjacent
+intervals; exact-key variants also update the first pitch class when needed.
+Keys use the existing indexes, so this requires no additional persistent index.
+
+The supplement skips lists exceeding `SHORT_MAX_LIST = 50_000` postings and
+visits the remaining lists rarest first, stopping before their cumulative length
+exceeds `SHORT_POSTINGS_BUDGET = 400_000`. A gram's integer rarity weight is
+`clamp(floor(4 * ln(total_index_postings / list_length)), 1, 63)`; original
+keys receive twice that weight. Posting frequency is a cheap rarity proxy,
+rather than a count of distinct lines. At each `(line, diagonal)`, each query
+gram position contributes its maximum weight once. This avoids rewarding many
+variants of the same gram, or smoothing repeated motifs into inflated support.
+
+A bounded heap retains `SHORT_CANDIDATES = 900` additional pairs, breaking
+equal-weight ties in favor of top lines, then lower line and diagonal IDs for
+determinism. Pairs within `query_note_count / 2` of a retained diagonal on the
+same line are suppressed. Original candidates are retained, so at most 1,200
+windows are verified. Filters apply to both passes. Verification and final
+scoring are unchanged; queries longer than eight notes follow the original
+path, protecting the common 12-note latency budget. This is bounded approximate
+retrieval, not a guarantee of finding every single-note error.
+
+The index path verifies at most 300 windows normally or 1,200 with the short
+fallback; each contains at most `query_note_count + 2 * WINDOW_PAD` notes.
+Thus a 12-note query has at most `300 * 11 * 27 = 89,100` alignment cells,
+and an eight-note fallback has at most `1,200 * 7 * 23 = 193,200` cells.
+Searches exceeding one second emit a warning with the complete request,
+options, candidate count and elapsed time for reproducible diagnosis.
+
 ### Verification
 
 Smith–Waterman over intervals. The substitution score uses `d = |qi-si|`:
