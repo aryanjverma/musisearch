@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 pub use lines::split_lines;
 pub use midi::parse_midi;
-pub use musicxml::parse_musicxml;
+pub use musicxml::{ScoreMetadata, ScorePartInfo, parse_musicxml, parse_musicxml_with_parts};
 pub use mxl::read_mxl;
 
 #[derive(Debug, thiserror::Error)]
@@ -115,7 +115,8 @@ pub fn parse_file(path: &Path) -> Result<ParsedScore, IngestError> {
     }
 }
 
-fn collect_score_paths(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+/// Collect score file paths under `dir` (same filter as corpus ingest).
+pub fn collect_score_paths(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let Ok(entry) = entry else { continue };
         let Ok(ft) = entry.file_type() else { continue };
@@ -197,6 +198,13 @@ pub fn load_corpus_with_stats(dir: &Path) -> std::io::Result<(Vec<LoadedFile>, L
         .par_iter()
         .filter_map(|(_, rel, path)| match parse_file(path) {
             Ok(score) => {
+                if split_lines(&score).is_empty() {
+                    tracing::warn!("skipping {}: no usable lines", path.display());
+                    if let Ok(mut m) = reasons.lock() {
+                        *m.entry("no usable lines".into()).or_insert(0) += 1;
+                    }
+                    return None;
+                }
                 let stem = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())

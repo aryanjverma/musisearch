@@ -217,3 +217,62 @@ fn recursive_corpus_and_colliding_stems() {
     assert_eq!(ids1, ids2);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn empty_and_too_short_scores_are_skipped_by_loader() {
+    let dir = std::env::temp_dir().join(format!("musisearch-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Completely empty score (rests only)
+    let rests_only = r#"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes>
+    <note><rest/><duration>4</duration><voice>1</voice></note>
+  </measure></part>
+</score-partwise>"#;
+    std::fs::write(dir.join("rests.musicxml"), rests_only).unwrap();
+
+    // Only 3 notes (< MIN_LINE_NOTES = 4)
+    let three_notes = r#"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes>
+    <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+    <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+    <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+  </measure></part>
+</score-partwise>"#;
+    std::fs::write(dir.join("short.musicxml"), three_notes).unwrap();
+
+    // 4 simultaneous notes (single chord collapses to 1 note per line -> 0 usable lines)
+    let single_chord = r#"<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes>
+    <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+    <note><chord/><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+    <note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+    <note><chord/><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice></note>
+  </measure></part>
+</score-partwise>"#;
+    std::fs::write(dir.join("chord.musicxml"), single_chord).unwrap();
+
+    // Valid fixture
+    std::fs::copy(fixtures().join("tiny.mxl"), dir.join("ok.mxl")).unwrap();
+
+    let (files, stats) = ingest::load_corpus_with_stats(&dir).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].stem, "ok");
+    assert_eq!(stats.total_files, 4);
+    assert_eq!(stats.loaded_files, 1);
+    assert_eq!(stats.failed_files, 3);
+    assert_eq!(stats.failure_reasons.get("no usable lines"), Some(&3));
+
+    let cat = Catalog::build(&dir).unwrap();
+    assert_eq!(cat.songs.len(), 1);
+    assert_eq!(cat.songs[0].id, "ok");
+
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -11,7 +11,7 @@ Goal: search piano sheet music quickly and accurately by a user-entered **monoph
 - **Modes:** `exact` requires the same key, meaning the same pitch classes in any octave, so the transposition must be a multiple of 12 (enharmonic spellings count as equal). `any` matches by intervals and reports the transposition.
 - **Rhythm:** tempo-invariant, using quantized log2 ratios between inter-onset intervals. It is used for scoring only, never as a hard filter. Small pitch and rhythm errors are tolerated through n-gram voting followed by Smith–Waterman verification.
 - **Filters:** tempo range, key signature, time signature and genre.
-- **Persistence:** none in v1. The index is built in memory at startup.
+- **Persistence:** optional binary snapshot (`.msidx`) built with `musisearch build-index` or on first server start when `--index-file` is set. Load skips corpus parsing when the snapshot header (format version, engine version, build parameters) and corpus fingerprint (file count, total bytes, max mtime) match.
 
 ## 1. Layout
 
@@ -30,7 +30,8 @@ engine/   Cargo.toml   (lib musisearch_engine; bins musisearch-server, musisearc
   src/features.rs      intervals(), rhythm_buckets()
   src/index.rs         NgramIndex, AbsIndex, key packing
   src/themes.rs        detect_themes(&Song)->Vec<Theme>
-  src/catalog.rs       Catalog{songs,lines,interval_idx,abs_idx,facets}; Catalog::build(dir)
+  src/catalog.rs       Catalog{songs,lines,interval_idx,abs_idx,facets}; Catalog::build(dir); Catalog::load_or_build
+  src/persist.rs       SnapshotHeader, corpus fingerprint, read_snapshot/write_snapshot, SnapshotStore trait
   src/search/{mod,filters,candidates,align,score}.rs
   src/api/{types,routes}.rs   serde DTOs (rename_all="camelCase"); router(Arc<Catalog>)
   src/bin/server.rs    --corpus ../corpus --port 8080 (env MUSISEARCH_CORPUS)
@@ -255,7 +256,15 @@ interface SearchResponse { results: SearchResult[]; queryNoteCount: number; mode
   | Space | Play |
   | Enter | Search |
 
-## 6. Tests
+## 6. Snapshot storage (`persist.rs`)
+
+- **Format:** magic `MSIX`, `u32` format version, then a [postcard](https://docs.rs/postcard)-encoded payload: header + songs (with corpus-relative paths) + lines + both n-gram indexes (CSR postings + offset map) + facets + note count.
+- **Header:** `format_version`, `engine_version` (`CARGO_PKG_VERSION`), [`BuildParams`](engine/src/config.rs) (gram sizes, pruning thresholds, theme knobs, line/note clamps), canonical corpus root path, and [`CorpusFingerprint`](engine/src/persist.rs) (score file count, total bytes, max mtime). On load, any mismatch logs the reason and triggers a full rebuild.
+- **Atomic write:** temp `*.msidx.tmp` beside the target, `sync_all`, then `rename`.
+- **CLI:** `musisearch build-index --out FILE`; `--index-file FILE` on other subcommands and `musisearch-server [--rebuild-index]`.
+- **Cloud backend:** implement [`SnapshotStore`](engine/src/persist.rs) (`read_bytes` / `write_bytes`) for Google Cloud Storage or Firebase Storage—download blob bytes, call the same decode/validate path as `read_snapshot`, upload encoded bytes on save. Catalog and ingest code stay unchanged; only swap the store at the server/CLI boundary.
+
+## 7. Tests
 
 - **Engine unit tests:** MusicXML parsing (divisions, backup/forward, chords, ties, voices, tempo), mxl, MIDI, lines, rhythm, key packing, Smith–Waterman, themes and filters.
 - **Engine integration tests** build their queries from the parsed corpus:
@@ -267,4 +276,5 @@ interface SearchResponse { results: SearchResult[]; queryNoteCount: number; mode
   - Genre filters work.
   - Themes are detected.
 - **API tests:** run with tower `oneshot`.
+- **Persistence tests:** snapshot round-trip (identical search + health JSON), stale fingerprint rebuild, header mismatch rebuild, truncated file error + rebuild.
 - **Web tests:** vitest for the reducer, keymap and durations.
