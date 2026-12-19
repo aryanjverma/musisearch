@@ -115,7 +115,8 @@ pub fn parse_file(path: &Path) -> Result<ParsedScore, IngestError> {
     }
 }
 
-fn collect_score_paths(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+/// Collect score file paths under `dir` (same filter as corpus ingest).
+pub fn collect_score_paths(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let Ok(entry) = entry else { continue };
         let Ok(ft) = entry.file_type() else { continue };
