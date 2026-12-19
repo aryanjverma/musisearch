@@ -9,6 +9,7 @@ import {
   Stave,
   StaveNote,
   StaveTie,
+  Tuplet,
   Voice,
   type RenderContext,
 } from 'vexflow/bravura'
@@ -100,7 +101,7 @@ function whenMusicFontReady(): Promise<void> {
 }
 
 interface EngraveInput {
-  notes: { midi: number | null; quarters: number }[]
+  notes: { midi: number | null; quarters: number; triplet?: number; value?: DurationName }[]
   keyFifths: number
   timeSig: TimeSig
   clef: Clef
@@ -129,6 +130,28 @@ function makeNote(p: Piece, clef: Clef): StaveNote {
   if (!rest && p.accidental) note.addModifier(new Accidental(p.accidental), 0)
   if (p.dotted) Dot.buildAndAttach([note], { all: true })
   return note
+}
+
+/** Attach tuplets before formatting: this also scales VexFlow ticks by 2/3. */
+function tripletObjects(pieces: Piece[], notes: StaveNote[]) {
+  const groups = new Map<number, StaveNote[]>()
+  pieces.forEach((p, i) => {
+    if (p.triplet !== undefined) groups.set(p.triplet, [...(groups.get(p.triplet) ?? []), notes[i]])
+  })
+  return [...groups.values()].map((group) => new Tuplet(group, { numNotes: 3, notesOccupied: 2, bracketed: true }))
+}
+
+function measureBeams(pieces: Piece[], notes: StaveNote[], ts: string) {
+  const beams = Beam.generateBeams(notes.filter((_, i) => pieces[i].triplet === undefined),
+    { groups: Beam.getDefaultBeamGroups(ts), beamRests: false })
+  const groups = new Map<number, StaveNote[]>()
+  pieces.forEach((p, i) => {
+    if (p.triplet !== undefined && (p.value === 'eighth' || p.value === 'sixteenth')) {
+      groups.set(p.triplet, [...(groups.get(p.triplet) ?? []), notes[i]])
+    }
+  })
+  for (const group of groups.values()) beams.push(...Beam.generateBeams(group, { beamRests: true }))
+  return beams
 }
 
 /** Draw the whole staff with VexFlow into `host` and return the geometry needed for hit-testing. */
@@ -161,7 +184,8 @@ function engrave(host: HTMLDivElement, input: EngraveInput): Geo {
     if (pieces.length === 0) return 0
     try {
       const notes = pieces.map((p) => makeNote(p, clef))
-      Beam.generateBeams(notes, { groups: Beam.getDefaultBeamGroups(tsSpec), beamRests: false })
+      tripletObjects(pieces, notes)
+      measureBeams(pieces, notes, tsSpec)
       const v = voiceFor(notes)
       return new Formatter().joinVoices([v]).preCalculateMinTotalWidth([v])
     } catch {
@@ -242,7 +266,8 @@ function engrave(host: HTMLDivElement, input: EngraveInput): Geo {
           if (color) n.setStyle({ fillStyle: color, strokeStyle: color })
           return n
         })
-        const beams = Beam.generateBeams(notes, { groups: Beam.getDefaultBeamGroups(tsSpec), beamRests: false })
+        const tuplets = tripletObjects(m.pieces, notes)
+        const beams = measureBeams(m.pieces, notes, tsSpec)
         const voice = voiceFor(notes)
         notes.forEach((n) => n.setStave(stave))
         const room = stave.getNoteEndX() - stave.getNoteStartX() - 12
@@ -251,6 +276,7 @@ function engrave(host: HTMLDivElement, input: EngraveInput): Geo {
         new Formatter().joinVoices([voice]).format([voice], justify)
         voice.draw(ctx, stave)
         beams.forEach((b) => b.setContext(ctx).draw())
+        tuplets.forEach((t) => t.setContext(ctx).draw())
         m.pieces.forEach((p, k) => {
           const n = notes[k]
           const bb = n.getBoundingBox()
@@ -352,6 +378,8 @@ export function StaffEditor(p: Props) {
       p.notes.map((n, i) => ({
         midi: dragShow && i === dragShow.index ? dragShow.midi : n.midi,
         quarters: noteQuarters(n),
+        triplet: n.triplet,
+        value: n.value,
       })),
     [p.notes, dragShow],
   )

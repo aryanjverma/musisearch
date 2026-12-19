@@ -72,12 +72,12 @@ describe('measure layout', () => {
   })
 
   it('splits lengths into writable values', () => {
-    expect(splitUnits(32 * 2.5).map((v) => [v[1], v[2]])).toEqual([
+    expect(splitUnits(UNITS_PER_QUARTER * 2.5).map((v) => [v[1], v[2]])).toEqual([
       ['half', false],
       ['eighth', false],
     ])
-    expect(splitUnits(32 * 3).map((v) => [v[1], v[2]])).toEqual([['half', true]])
-    expect(splitUnits(3).map((v) => [v[1], v[2]])).toEqual([['sixtyFourth', true]])
+    expect(splitUnits(UNITS_PER_QUARTER * 3).map((v) => [v[1], v[2]])).toEqual([['half', true]])
+    expect(splitUnits(UNITS_PER_QUARTER * 3 / 32).map((v) => [v[1], v[2]])).toEqual([['sixtyFourth', true]])
   })
 
   it('fills measures and leaves an open last measure', () => {
@@ -86,7 +86,7 @@ describe('measure layout', () => {
     expect(ms[0].complete).toBe(true)
     expect(ms[0].pieces.map((p) => p.noteIndex)).toEqual([0, 1, 2, 3])
     expect(ms[1].complete).toBe(false)
-    expect(ms[1].filled).toBe(64)
+    expect(ms[1].filled).toBe(2 * UNITS_PER_QUARTER)
   })
 
   it('splits and ties notes across bar lines', () => {

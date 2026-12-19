@@ -13,6 +13,8 @@ export const DURATIONS = {
 
 export type DurationName = keyof typeof DURATIONS
 
+export const TRIPLET_VALUES: DurationName[] = ['half', 'quarter', 'eighth', 'sixteenth']
+
 /** Longest first. */
 export const DURATION_ORDER: DurationName[] = ['whole', 'half', 'quarter', 'eighth', 'sixteenth', 'thirtySecond', 'sixtyFourth']
 

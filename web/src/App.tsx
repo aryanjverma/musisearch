@@ -15,6 +15,7 @@ import { durationQuarters } from './lib/music'
 import {
   canRedo,
   canUndo,
+  canStartTriplet,
   editTarget,
   initialQueryState,
   MAX_QUERY_NOTES,
@@ -158,6 +159,8 @@ export default function App() {
           return dispatch({ type: 'setDuration', value: cmd.name })
         case 'dot':
           return dispatch({ type: 'toggleDot' })
+        case 'triplet':
+          return dispatch({ type: 'startTriplet' })
         case 'rest':
           return dispatch({ type: 'addRest' })
         case 'transpose':
@@ -263,6 +266,10 @@ export default function App() {
               inputMode={q.inputMode}
               value={q.value}
               dotted={q.dotted}
+              tripletActive={q.tripletEntry !== null}
+              tripletAllowed={canStartTriplet(q)}
+              dotDisabled={q.tripletEntry !== null || (q.selected !== null && q.notes[q.selected].triplet !== undefined)}
+              onTriplet={() => dispatch({ type: 'startTriplet' })}
               editingSelected={q.selected !== null}
               canUndo={canUndo(q)}
               canRedo={canRedo(q)}

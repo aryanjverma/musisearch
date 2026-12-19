@@ -38,6 +38,10 @@ interface Props {
   inputMode: boolean
   value: DurationName
   dotted: boolean
+  tripletActive: boolean
+  tripletAllowed: boolean
+  dotDisabled: boolean
+  onTriplet: () => void
   editingSelected: boolean
   canUndo: boolean
   canRedo: boolean
@@ -114,12 +118,20 @@ export function NoteInputToolbar(p: Props) {
           className={`nit-btn ${p.dotted ? 'on' : ''}`}
           aria-pressed={p.dotted}
           aria-label="Dotted"
+          disabled={p.dotDisabled}
           title="Augmentation dot (.)"
           onMouseDown={keepFocus}
           onClick={p.onToggleDot}
         >
           <Glyph char={DOT_GLYPH} baseline={22} size={26} />
           <kbd>.</kbd>
+        </button>
+        <button type="button" className={`nit-btn ${p.tripletActive ? 'on' : ''}`}
+          aria-label="Triplet" aria-pressed={p.tripletActive}
+          disabled={!p.tripletActive && !p.tripletAllowed}
+          title="Triplet (Ctrl+3): half, quarter, eighth or sixteenth; must fit before the bar line. Delete any member to remove the group."
+          onMouseDown={keepFocus} onClick={p.onTriplet}>
+          <span aria-hidden="true">3</span>
         </button>
       </div>
       <div className="nit-group">

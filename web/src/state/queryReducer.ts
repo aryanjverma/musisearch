@@ -1,5 +1,5 @@
 import type { QueryNote, TimeSig } from '../api/types'
-import { durationQuarters, type DurationName } from '../lib/music'
+import { durationQuarters, measureQuarters, TRIPLET_VALUES, type DurationName } from '../lib/music'
 import { applyAccidental, clampMidi, letterToMidi, type AccidentalKind } from '../lib/pitch'
 
 export const MAX_QUERY_NOTES = 64
@@ -12,6 +12,8 @@ export interface EditorNote {
   midi: number | null
   value: DurationName
   dotted: boolean
+  /** Three contiguous notes share the first member's ID. */
+  triplet?: number
 }
 
 export type ClefSetting = 'auto' | 'treble' | 'bass'
@@ -22,6 +24,7 @@ interface Snapshot {
   selected: number | null
   /** Input caret: insertion point between notes, 0..notes.length. */
   cursor: number
+  tripletEntry: { group: number; slot: number } | null
 }
 
 export interface QueryState extends Snapshot {
@@ -64,6 +67,7 @@ export type QueryAction =
   | { type: 'redo' }
   | { type: 'setDuration'; value: DurationName }
   | { type: 'toggleDot' }
+  | { type: 'startTriplet' }
   | { type: 'select'; index: number | null }
   | { type: 'setCursor'; index: number }
   | { type: 'moveLeft' }
@@ -81,6 +85,7 @@ export const initialQueryState: QueryState = {
   notes: [],
   selected: null,
   cursor: 0,
+  tripletEntry: null,
   value: 'quarter',
   dotted: false,
   inputMode: false,
@@ -93,13 +98,30 @@ export const initialQueryState: QueryState = {
   nextId: 1,
 }
 
-const snap = (s: QueryState): Snapshot => ({ notes: s.notes, selected: s.selected, cursor: s.cursor })
+const snap = (s: QueryState): Snapshot => ({ notes: s.notes, selected: s.selected, cursor: s.cursor, tripletEntry: s.tripletEntry })
 
 /** Apply an undoable edit: push the current notes/selection/caret onto the history. */
-function commit(state: QueryState, next: Partial<QueryState> & Snapshot): QueryState {
+function commit(state: QueryState, next: Partial<QueryState> & Omit<Snapshot, 'tripletEntry'>): QueryState {
+  if (!tripletsFit(next.notes, next.timeSig ?? state.timeSig)) return state
   const past = [...state.past, snap(state)]
   if (past.length > HISTORY_LIMIT) past.shift()
   return { ...state, ...next, past, future: [] }
+}
+
+function tripletsFit(notes: EditorNote[], ts: TimeSig): boolean {
+  const bar = measureQuarters(ts)
+  let position = 0
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i]
+    if (n.triplet !== undefined && (i === 0 || notes[i - 1].triplet !== n.triplet)) {
+      const group = notes.slice(i, i + 3)
+      const pos = position % bar
+      const room = pos < 1e-8 || bar - pos < 1e-8 ? bar : bar - pos
+      if (group.length !== 3 || group.some((v) => v.triplet !== n.triplet) || group.reduce((sum, v) => sum + noteQuarters(v), 0) > room + 1e-8) return false
+    }
+    position += noteQuarters(n)
+  }
+  return true
 }
 
 function withSound(state: QueryState, midi: number | null): QueryState {
@@ -109,9 +131,19 @@ function withSound(state: QueryState, midi: number | null): QueryState {
 
 /** Insert at the caret, clearing any selection; the caret moves past the new note. */
 function insert(state: QueryState, midi: number | null): QueryState {
+  if (state.tripletEntry) {
+    const entry = state.tripletEntry
+    const members = state.notes.flatMap((n, i) => n.triplet === entry.group ? [i] : [])
+    const at = members[entry.slot]
+    if (at === undefined) return { ...state, tripletEntry: null }
+    const notes = state.notes.map((n, i) => i === at ? { ...n, midi } : n)
+    return withSound(commit(state, { notes, selected: null, cursor: at + 1,
+      tripletEntry: entry.slot === 2 ? null : { ...entry, slot: entry.slot + 1 } }), midi)
+  }
   if (state.notes.length >= MAX_QUERY_NOTES) return state
   const note: EditorNote = { id: state.nextId, midi, value: state.value, dotted: state.dotted }
   const at = Math.max(0, Math.min(state.notes.length, state.cursor))
+  if (at > 0 && state.notes[at]?.triplet !== undefined && state.notes[at].triplet === state.notes[at - 1].triplet) return state
   const notes = [...state.notes.slice(0, at), note, ...state.notes.slice(at)]
   return withSound(commit(state, { notes, selected: null, cursor: at + 1, nextId: state.nextId + 1 }), midi)
 }
@@ -126,6 +158,12 @@ function updateAt(state: QueryState, i: number, patch: Partial<EditorNote>): Que
 
 function removeAt(state: QueryState, index: number, selectAfter: 'prev' | 'next' | 'none'): QueryState {
   if (index < 0 || index >= state.notes.length) return state
+  const group = state.notes[index].triplet
+  if (group !== undefined) {
+    const first = state.notes.findIndex((n) => n.triplet === group)
+    const notes = state.notes.filter((n) => n.triplet !== group)
+    return commit(state, { notes, selected: null, cursor: Math.min(first, notes.length), tripletEntry: null })
+  }
   const notes = state.notes.filter((_, i) => i !== index)
   let selected: number | null = null
   if (state.selected !== null && notes.length > 0) {
@@ -161,15 +199,25 @@ function selectIndex(state: QueryState, i: number): QueryState {
 
 export function queryReducer(state: QueryState, action: QueryAction): QueryState {
   switch (action.type) {
+    case 'startTriplet': {
+      if (!canStartTriplet(state)) return state
+      const group = state.nextId
+      const notes = [...state.notes]
+      notes.splice(state.cursor, 0, ...Array.from({ length: 3 }, (_, i) => ({
+        id: group + i, midi: null, value: state.value, dotted: false, triplet: group,
+      })))
+      return commit(state, { notes, selected: null, cursor: state.cursor, dotted: false,
+        inputMode: true, nextId: group + 3, tripletEntry: { group, slot: 0 } })
+    }
     case 'addNote': {
       const midi = clampMidi(action.midi)
-      if (state.selected !== null) return withSound(updateAt(state, state.selected, { midi }), midi)
+      if (state.selected !== null && !state.tripletEntry) return withSound(updateAt(state, state.selected, { midi }), midi)
       return insert(state, midi)
     }
     case 'insertNote':
       return insert({ ...state, selected: null }, clampMidi(action.midi))
     case 'letter': {
-      if (state.selected !== null) {
+      if (state.selected !== null && !state.tripletEntry) {
         const own = state.notes[state.selected].midi
         const ref = own ?? previousPitch(state.notes, state.selected)
         const midi = letterToMidi(action.letter, state.keyFifths, ref)
@@ -179,7 +227,7 @@ export function queryReducer(state: QueryState, action: QueryAction): QueryState
       return insert({ ...state, inputMode: true }, midi)
     }
     case 'addRest':
-      if (state.selected !== null) return updateAt(state, state.selected, { midi: null })
+      if (state.selected !== null && !state.tripletEntry) return updateAt(state, state.selected, { midi: null })
       return insert(state, null)
     case 'setPitch': {
       const midi = clampMidi(action.midi)
@@ -209,7 +257,7 @@ export function queryReducer(state: QueryState, action: QueryAction): QueryState
       return removeAt(state, action.index, 'none')
     case 'clear':
       if (state.notes.length === 0) return state
-      return commit(state, { notes: [], selected: null, cursor: 0 })
+      return commit(state, { notes: [], selected: null, cursor: 0, tripletEntry: null })
     case 'undo': {
       const prev = state.past[state.past.length - 1]
       if (!prev) return state
@@ -221,12 +269,14 @@ export function queryReducer(state: QueryState, action: QueryAction): QueryState
       return { ...state, ...next, past: [...state.past, snap(state)], future: rest }
     }
     case 'setDuration': {
+      if (state.tripletEntry || (state.selected !== null && state.notes[state.selected].triplet !== undefined)) return state
       // Sets the value for the next note; with a note selected it also changes that note (undoable).
       const s = { ...state, value: action.value }
       if (state.selected === null) return s
       return updateAt(s, state.selected, { value: action.value })
     }
     case 'toggleDot': {
+      if (state.tripletEntry || (state.selected !== null && state.notes[state.selected].triplet !== undefined)) return state
       if (state.selected !== null) {
         const dotted = !state.notes[state.selected].dotted
         return updateAt({ ...state, dotted }, state.selected, { dotted })
@@ -257,12 +307,12 @@ export function queryReducer(state: QueryState, action: QueryAction): QueryState
       if (state.inputMode === action.on) return state
       return { ...state, inputMode: action.on, selected: action.on ? null : state.selected }
     case 'escape':
-      if (state.inputMode) return { ...state, inputMode: false }
+      if (state.inputMode) return { ...state, inputMode: false, tripletEntry: null }
       return state.selected === null ? state : { ...state, selected: null }
     case 'setKey':
       return { ...state, keyFifths: Math.max(-7, Math.min(7, Math.round(action.fifths))) }
     case 'setTimeSig':
-      return { ...state, timeSig: action.timeSig }
+      return tripletsFit(state.notes, action.timeSig) ? { ...state, timeSig: action.timeSig } : state
     case 'setClef':
       return { ...state, clef: action.clef }
     case 'load': {
@@ -270,7 +320,7 @@ export function queryReducer(state: QueryState, action: QueryAction): QueryState
       const notes = action.notes
         .slice(0, MAX_QUERY_NOTES)
         .map((n) => ({ id: id++, midi: n.midi, value: n.value, dotted: !!n.dotted }))
-      return { ...commit(state, { notes, selected: null, cursor: notes.length }), nextId: id }
+      return { ...commit(state, { notes, selected: null, cursor: notes.length, tripletEntry: null }), nextId: id }
     }
   }
 }
@@ -284,7 +334,17 @@ export function canRedo(s: QueryState): boolean {
 }
 
 export function noteQuarters(n: EditorNote): number {
-  return durationQuarters(n.value, n.dotted)
+  return durationQuarters(n.value, n.dotted) * (n.triplet !== undefined ? 2 / 3 : 1)
+}
+
+/** Groups must fit before the next bar line; inserting inside an existing group is forbidden. */
+export function canStartTriplet(s: QueryState): boolean {
+  if (s.tripletEntry || !TRIPLET_VALUES.includes(s.value) || s.notes.length + 3 > MAX_QUERY_NOTES) return false
+  const at = s.cursor
+  if (at > 0 && s.notes[at]?.triplet !== undefined && s.notes[at].triplet === s.notes[at - 1].triplet) return false
+  const bar = measureQuarters(s.timeSig)
+  const pos = s.notes.slice(0, at).reduce((sum, n) => sum + noteQuarters(n), 0) % bar
+  return durationQuarters(s.value, false) * 2 <= bar - (pos < 1e-8 || bar - pos < 1e-8 ? 0 : pos) + 1e-8
 }
 
 /** The notes as sent to POST /api/search. */
