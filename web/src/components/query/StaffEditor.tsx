@@ -17,7 +17,7 @@ import type { TimeSig } from '../../api/types'
 import type { DurationName } from '../../lib/music'
 import { autoClef, layoutMeasures, topLineDiatonic, type Piece } from '../../lib/notation'
 import { clampMidi, diatonicIndex, diatonicToMidi, keyVex, LETTERS, spell, spelledName } from '../../lib/pitch'
-import { noteQuarters, type ClefSetting, type EditorNote } from '../../state/queryReducer'
+import { highlightTarget, noteQuarters, type ClefSetting, type EditorNote } from '../../state/queryReducer'
 
 /** Pixels per VexFlow unit (VexFlow draws a 10-unit staff space); shrinks down to MIN_SCALE to fit a dense measure. */
 const SCALE = 1.35
@@ -384,7 +384,11 @@ export function StaffEditor(p: Props) {
     [p.notes, dragShow],
   )
 
-  const { selected, playingIndex, keyFifths, timeSig } = p
+  const { selected, cursor, inputMode, playingIndex, keyFifths, timeSig } = p
+  const highlighted = useMemo(
+    () => highlightTarget({ notes: p.notes, selected, cursor, inputMode }),
+    [p.notes, selected, cursor, inputMode],
+  )
   useLayoutEffect(() => {
     const host = hostRef.current
     if (!host || !fontReady || width <= 0) return
@@ -395,13 +399,13 @@ export function StaffEditor(p: Props) {
         timeSig,
         clef,
         width,
-        colorOf: (i) => (i === playingIndex ? PLAY_COLOR : i === selected ? SELECT_COLOR : null),
+        colorOf: (i) => (i === playingIndex ? PLAY_COLOR : i === highlighted ? SELECT_COLOR : null),
       })
       setGeo(g)
     } catch (e) {
       console.warn('staff engraving failed', e)
     }
-  }, [shown, selected, playingIndex, keyFifths, timeSig, clef, width, fontReady])
+  }, [shown, highlighted, playingIndex, keyFifths, timeSig, clef, width, fontReady])
 
   const yOf = (system: number, d: number) => {
     const s = geo!.systems[system]

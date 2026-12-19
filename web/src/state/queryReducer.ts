@@ -173,14 +173,32 @@ function removeAt(state: QueryState, index: number, selectAfter: 'prev' | 'next'
     } else selected = state.selected > index ? state.selected - 1 : state.selected
   }
   const cursor = selected !== null ? selected + 1 : state.cursor > index ? state.cursor - 1 : state.cursor
-  return commit(state, { notes, selected, cursor: Math.min(cursor, notes.length) })
+  const next = commit(state, { notes, selected, cursor: Math.min(cursor, notes.length) })
+  return selected !== null ? syncToolbar(next) : next
 }
 
 /** The note pitch edits apply to: the selection, else the note just before the caret. */
-export function editTarget(state: QueryState): number | null {
+export function editTarget(state: Pick<QueryState, 'notes' | 'selected' | 'cursor'>): number | null {
   if (state.selected !== null) return state.selected
   const i = state.cursor - 1
   return i >= 0 && i < state.notes.length ? i : null
+}
+
+/** The note highlighted in blue on the staff (and targeted by dot toggles): the selection, or in note-input mode the edit target. */
+export function highlightTarget(state: Pick<QueryState, 'notes' | 'selected' | 'cursor' | 'inputMode'>): number | null {
+  return state.inputMode ? editTarget(state) : state.selected
+}
+
+/** Mirror the highlighted note's duration and dot state in the toolbar. */
+function syncToolbar(state: QueryState): QueryState {
+  if (state.tripletEntry) {
+    const member = state.notes.find((n) => n.triplet === state.tripletEntry?.group)
+    if (member) return { ...state, value: member.value, dotted: false }
+  }
+  const i = highlightTarget(state)
+  const n = i === null ? null : state.notes[i]
+  if (!n || (state.value === n.value && state.dotted === n.dotted)) return state
+  return { ...state, value: n.value, dotted: n.dotted }
 }
 
 /** The nearest pitched note before `index` (the reference for letter entry). */
@@ -261,12 +279,12 @@ export function queryReducer(state: QueryState, action: QueryAction): QueryState
     case 'undo': {
       const prev = state.past[state.past.length - 1]
       if (!prev) return state
-      return { ...state, ...prev, past: state.past.slice(0, -1), future: [snap(state), ...state.future] }
+      return syncToolbar({ ...state, ...prev, past: state.past.slice(0, -1), future: [snap(state), ...state.future] })
     }
     case 'redo': {
       const [next, ...rest] = state.future
       if (!next) return state
-      return { ...state, ...next, past: [...state.past, snap(state)], future: rest }
+      return syncToolbar({ ...state, ...next, past: [...state.past, snap(state)], future: rest })
     }
     case 'setDuration': {
       if (state.tripletEntry || (state.selected !== null && state.notes[state.selected].triplet !== undefined)) return state
@@ -276,10 +294,13 @@ export function queryReducer(state: QueryState, action: QueryAction): QueryState
       return updateAt(s, state.selected, { value: action.value })
     }
     case 'toggleDot': {
-      if (state.tripletEntry || (state.selected !== null && state.notes[state.selected].triplet !== undefined)) return state
-      if (state.selected !== null) {
-        const dotted = !state.notes[state.selected].dotted
-        return updateAt({ ...state, dotted }, state.selected, { dotted })
+      // Dot sticks for following notes (like MuseScore). When a note is selected, or targeted in note-input mode,
+      // toggle its dot too (undoable) and carry that state forward.
+      const i = highlightTarget(state)
+      if (state.tripletEntry || (i !== null && state.notes[i].triplet !== undefined)) return state
+      if (i !== null) {
+        const dotted = !state.notes[i].dotted
+        return updateAt({ ...state, dotted }, i, { dotted })
       }
       return { ...state, dotted: !state.dotted }
     }
@@ -289,23 +310,27 @@ export function queryReducer(state: QueryState, action: QueryAction): QueryState
       return selectIndex(state, index)
     }
     case 'setCursor':
-      return { ...state, selected: null, cursor: Math.max(0, Math.min(state.notes.length, action.index)) }
+      return syncToolbar({ ...state, selected: null, cursor: Math.max(0, Math.min(state.notes.length, action.index)) })
     case 'moveLeft': {
       if (state.selected !== null) return selectIndex(state, Math.max(0, state.selected - 1))
-      return { ...state, cursor: Math.max(0, state.cursor - 1) }
+      return syncToolbar({ ...state, cursor: Math.max(0, state.cursor - 1) })
     }
     case 'moveRight': {
       if (state.selected !== null) {
-        if (state.selected >= state.notes.length - 1) return { ...state, selected: null, cursor: state.notes.length }
+        if (state.selected >= state.notes.length - 1) return syncToolbar({ ...state, selected: null, cursor: state.notes.length })
         return selectIndex(state, state.selected + 1)
       }
-      return { ...state, cursor: Math.min(state.notes.length, state.cursor + 1) }
+      return syncToolbar({ ...state, cursor: Math.min(state.notes.length, state.cursor + 1) })
     }
     case 'toggleInputMode':
-      return { ...state, inputMode: !state.inputMode, selected: state.inputMode ? state.selected : null }
+      return state.inputMode
+        ? { ...state, inputMode: false }
+        : syncToolbar({ ...state, inputMode: true, selected: null })
     case 'setInputMode':
       if (state.inputMode === action.on) return state
-      return { ...state, inputMode: action.on, selected: action.on ? null : state.selected }
+      return action.on
+        ? syncToolbar({ ...state, inputMode: true, selected: null })
+        : { ...state, inputMode: false }
     case 'escape':
       if (state.inputMode) return { ...state, inputMode: false, tripletEntry: null }
       return state.selected === null ? state : { ...state, selected: null }
@@ -320,7 +345,7 @@ export function queryReducer(state: QueryState, action: QueryAction): QueryState
       const notes = action.notes
         .slice(0, MAX_QUERY_NOTES)
         .map((n) => ({ id: id++, midi: n.midi, value: n.value, dotted: !!n.dotted }))
-      return { ...commit(state, { notes, selected: null, cursor: notes.length, tripletEntry: null }), nextId: id }
+      return syncToolbar({ ...commit(state, { notes, selected: null, cursor: notes.length, tripletEntry: null }), nextId: id })
     }
   }
 }
