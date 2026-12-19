@@ -11,11 +11,13 @@ import { ResultsList, type SearchState } from './components/results/ResultsList'
 import { sequenceToEvents, usePlayback } from './hooks/usePlayback'
 import { EXAMPLES } from './lib/examples'
 import { isTypingTarget, mapKey, SHORTCUTS, type KeyCommand } from './lib/keymap'
-import { durationQuarters } from './lib/music'
+import { DURATION_LABEL, durationQuarters } from './lib/music'
+import { spell, spelledName } from './lib/pitch'
 import {
   canRedo,
   canUndo,
   editTarget,
+  highlightTarget,
   initialQueryState,
   MAX_QUERY_NOTES,
   MIN_QUERY_NOTES,
@@ -223,6 +225,12 @@ export default function App() {
     return a
   }, [flash, q, playback.playingId, playback.activeIndex])
 
+  const targetIndex = highlightTarget(q)
+  const targetNote = targetIndex !== null ? q.notes[targetIndex] : null
+  const targetSummary =
+    targetIndex !== null && targetNote
+      ? `Note ${targetIndex + 1} (${targetNote.midi === null ? 'rest' : spelledName(spell(targetNote.midi, q.keyFifths))}, ${targetNote.dotted ? 'dotted ' : ''}${DURATION_LABEL[targetNote.value].toLowerCase()})`
+      : null
   const filterCount = activeFilterCount(filters)
 
   return (
@@ -300,11 +308,24 @@ export default function App() {
               <span aria-live="polite">
                 {q.inputMode ? (
                   <>
-                    <span className="mode-badge">Note input</span> Click the staff or type <kbd>A</kbd>–<kbd>G</kbd> to add
-                    notes at the blue caret · <kbd>Esc</kbd> to leave
+                    <span className="mode-badge">Note input</span>{' '}
+                    {targetSummary ? (
+                      <>
+                        {targetSummary} — type a letter, <kbd>↑</kbd>/<kbd>↓</kbd>, or <kbd>.</kbd> to dot · <kbd>Esc</kbd> to
+                        leave
+                      </>
+                    ) : (
+                      <>
+                        Click the staff or type <kbd>A</kbd>–<kbd>G</kbd> to add notes at the blue caret · <kbd>Esc</kbd> to
+                        leave
+                      </>
+                    )}
                   </>
                 ) : q.selected !== null ? (
-                  <>Note {q.selected + 1} selected — type a letter, use <kbd>↑</kbd>/<kbd>↓</kbd> or drag to change its pitch</>
+                  <>
+                    {targetSummary ?? `Note ${q.selected + 1}`} selected — type a letter, <kbd>↑</kbd>/<kbd>↓</kbd>,{' '}
+                    <kbd>.</kbd> to dot, or drag to change its pitch
+                  </>
                 ) : (
                   <>
                     Press <kbd>N</kbd> (or the pen button) for note input, or just type <kbd>A</kbd>–<kbd>G</kbd>. Click a note
