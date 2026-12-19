@@ -11,6 +11,7 @@ export type KeyCommand =
   | { type: 'letter'; letter: number }
   | { type: 'duration'; name: DurationName }
   | { type: 'dot' }
+  | { type: 'triplet' }
   | { type: 'rest' }
   | { type: 'transpose'; semitones: number }
   | { type: 'accidental'; kind: AccidentalKind }
@@ -53,6 +54,7 @@ export function mapKey(e: KeyInput): KeyCommand | null {
   if (e.altKey) return null
 
   if (mod) {
+    if (e.ctrlKey && digitOf(e.code) === 3 && !e.shiftKey) return e.repeat ? null : { type: 'triplet' }
     const k = e.key.toLowerCase()
     if (e.code === 'KeyZ' || k === 'z') return e.shiftKey ? { type: 'redo' } : { type: 'undo' }
     if ((e.code === 'KeyY' || k === 'y') && !e.shiftKey) return { type: 'redo' }
@@ -131,6 +133,7 @@ export const SHORTCUTS: { keys: string[][]; action: string }[] = [
   { keys: [['A'], ['B'], ['C'], ['D'], ['E'], ['F'], ['G']], action: 'Enter that note (closest octave, key signature applied); replaces a selected note’s pitch' },
   { keys: [['1'], ['7']], action: '64th, 32nd, 16th, 8th, quarter, half, whole' },
   { keys: [['.']], action: 'Toggle dot' },
+  { keys: [['Ctrl', '3']], action: 'Enter three triplet notes; group must fit before the bar line; deleting a member turns it into a rest' },
   { keys: [['0']], action: 'Rest (replaces a selected note)' },
   { keys: [['↑'], ['↓']], action: 'Selected / last note up / down a semitone' },
   { keys: [['Ctrl', '↑'], ['Ctrl', '↓']], action: 'Up / down an octave' },

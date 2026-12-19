@@ -16,6 +16,7 @@ import { spell, spelledName } from './lib/pitch'
 import {
   canRedo,
   canUndo,
+  canStartTriplet,
   editTarget,
   highlightTarget,
   initialQueryState,
@@ -160,6 +161,8 @@ export default function App() {
           return dispatch({ type: 'setDuration', value: cmd.name })
         case 'dot':
           return dispatch({ type: 'toggleDot' })
+        case 'triplet':
+          return dispatch({ type: 'startTriplet' })
         case 'rest':
           return dispatch({ type: 'addRest' })
         case 'transpose':
@@ -229,7 +232,7 @@ export default function App() {
   const targetNote = targetIndex !== null ? q.notes[targetIndex] : null
   const targetSummary =
     targetIndex !== null && targetNote
-      ? `Note ${targetIndex + 1} (${targetNote.midi === null ? 'rest' : spelledName(spell(targetNote.midi, q.keyFifths))}, ${targetNote.dotted ? 'dotted ' : ''}${DURATION_LABEL[targetNote.value].toLowerCase()})`
+      ? `Note ${targetIndex + 1} (${targetNote.midi === null ? 'rest' : spelledName(spell(targetNote.midi, q.keyFifths))}, ${targetNote.triplet !== undefined ? 'triplet ' : ''}${targetNote.dotted ? 'dotted ' : ''}${DURATION_LABEL[targetNote.value].toLowerCase()})`
       : null
   const filterCount = activeFilterCount(filters)
 
@@ -267,6 +270,10 @@ export default function App() {
               inputMode={q.inputMode}
               value={q.value}
               dotted={q.dotted}
+              tripletActive={q.tripletEntry !== null}
+              tripletAllowed={canStartTriplet(q)}
+              dotDisabled={q.tripletEntry !== null || targetNote?.triplet !== undefined}
+              onTriplet={() => dispatch({ type: 'startTriplet' })}
               editingSelected={q.selected !== null}
               canUndo={canUndo(q)}
               canRedo={canRedo(q)}
@@ -306,11 +313,14 @@ export default function App() {
                   <>
                     <span className="mode-badge">Note input</span>{' '}
                     {targetSummary
-                      ? `${targetSummary} — letters, ↑/↓ or . to edit`
+                      ? `${targetSummary} — letters, ↑/↓${targetNote?.triplet === undefined ? ' or . ' : ' '}to edit`
                       : '— click the staff or type letter keys'}
                   </>
                 ) : q.selected !== null ? (
-                  <>{targetSummary ?? `Note ${q.selected + 1}`} selected — letters, ↑/↓, . or drag to edit</>
+                  <>
+                    {targetSummary ?? `Note ${q.selected + 1}`} selected — letters, ↑/↓
+                    {targetNote?.triplet === undefined ? ', . ' : ' '}or drag to edit
+                  </>
                 ) : (
                   <>Click a note to select, or press N for note input</>
                 )}

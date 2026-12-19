@@ -1,8 +1,8 @@
 import type { QueryNote, TimeSig } from '../api/types'
 import { measureQuarters, pitchClass } from './music'
 
-/** Divisions per quarter note. 32 lets us write dotted 64ths (3/32 quarter) exactly. */
-const DIVISIONS = 32
+/** Divisible by both 3 and 32: triplets and dotted 64ths are exact. */
+const DIVISIONS = 96
 
 const STEPS: { step: string; alter: number }[] = [
   { step: 'C', alter: 0 },
@@ -49,7 +49,7 @@ export function decompose(quarters: number): [number, string, boolean][] {
   return out
 }
 
-function noteXml(midi: number | null, value: [number, string, boolean], tieStart: boolean, tieStop: boolean): string {
+function noteXml(midi: number | null, value: [number, string, boolean], tieStart: boolean, tieStop: boolean, triplet?: 'start' | 'stop' | 'middle'): string {
   const [q, type, dotted] = value
   const dur = Math.round(q * DIVISIONS)
   const parts: string[] = ['<note>']
@@ -65,11 +65,13 @@ function noteXml(midi: number | null, value: [number, string, boolean], tieStart
   if (tieStart) parts.push('<tie type="start"/>')
   parts.push(`<type>${type}</type>`)
   if (dotted) parts.push('<dot/>')
+  if (triplet) parts.push('<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>')
   if (midi !== null && STEPS[pitchClass(midi)].alter) parts.push('<accidental>sharp</accidental>')
-  if (tieStart || tieStop) {
+  if (tieStart || tieStop || triplet) {
     parts.push('<notations>')
     if (tieStop) parts.push('<tied type="stop"/>')
     if (tieStart) parts.push('<tied type="start"/>')
+    if (triplet && triplet !== 'middle') parts.push(`<tuplet type="${triplet}" bracket="yes"/>`)
     parts.push('</notations>')
   }
   parts.push('</note>')
@@ -97,7 +99,23 @@ export function notesToMusicXml(notes: QueryNote[], opts: MusicXmlOptions = {}):
 
   const measures: string[][] = [[]]
   let pos = 0 // quarters into the current measure
-  for (const n of notes) {
+  for (let index = 0; index < notes.length; index++) {
+    const n = notes[index]
+    // QueryNote has durations only; recognize exactly three equal supported triplet values.
+    const base = VALUES.find(([q, , dotted]) => !dotted && [2, 1, 0.5, 0.25].includes(q) && Math.abs(q * 2 / 3 - n.duration) < 1e-8)
+    if (base && notes.slice(index, index + 3).length === 3 &&
+      notes.slice(index, index + 3).every((v) => Math.abs(v.duration - n.duration) < 1e-8) &&
+      pos + n.duration * 3 <= barLen + 1e-8) {
+      for (let slot = 0; slot < 3; slot++) {
+        const member = notes[index + slot]
+        measures[measures.length - 1].push(noteXml(member.midi, [member.duration, base[1], false], false, false,
+          slot === 0 ? 'start' : slot === 2 ? 'stop' : 'middle'))
+      }
+      index += 2
+      pos += n.duration * 3
+      if (pos >= barLen - 1e-6) { pos = 0; measures.push([]) }
+      continue
+    }
     let remaining = n.duration
     let first = true
     while (remaining > 1e-6) {

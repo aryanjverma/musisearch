@@ -3,11 +3,11 @@
  * and decide which accidentals to print. Pure — the StaffEditor turns this into VexFlow objects.
  */
 import type { TimeSig } from '../api/types'
-import type { DurationName } from './music'
+import { DURATIONS, type DurationName } from './music'
 import { keyAlter, spell, type Spelled } from './pitch'
 
-/** Layout units per quarter note (a dotted 64th is 3 units). */
-export const UNITS_PER_QUARTER = 32
+/** Divisible by 3 and 32, so triplets and dotted 64ths have integer units. */
+export const UNITS_PER_QUARTER = 96
 
 /** Writable note values, longest first: [units, value, dotted]. */
 const WRITABLE: [number, DurationName, boolean][] = [
@@ -26,10 +26,12 @@ const WRITABLE: [number, DurationName, boolean][] = [
   [3, 'sixtyFourth', true],
   [2, 'sixtyFourth', false],
 ]
+WRITABLE.forEach((v) => { v[0] *= 3 })
 
 export type AccidentalSign = '#' | 'b' | 'n' | '##' | 'bb'
 
 export interface Piece {
+  triplet?: number
   /** index of the query note this piece belongs to */
   noteIndex: number
   midi: number | null
@@ -78,7 +80,7 @@ const SIGN: Record<number, AccidentalSign> = { 1: '#', [-1]: 'b', 0: 'n', 2: '##
  * rules (key signature, carried through the measure, not repeated on a tied continuation).
  */
 export function layoutMeasures(
-  notes: { midi: number | null; quarters: number }[],
+  notes: { midi: number | null; quarters: number; triplet?: number; value?: DurationName }[],
   ts: TimeSig,
   fifths: number,
 ): Measure[] {
@@ -101,7 +103,9 @@ export function layoutMeasures(
     while (remaining >= 2) {
       const room = bar - cur.filled
       const chunk = Math.min(room, remaining)
-      const parts = splitUnits(chunk)
+      const parts: [number, DurationName, boolean][] = n.triplet !== undefined && n.value
+        ? [[DURATIONS[n.value] * UNITS_PER_QUARTER * 2 / 3, n.value, false]]
+        : splitUnits(chunk)
       const filledBefore = cur.filled
       parts.forEach(([units, value, dotted], i) => {
         const isFirst = first && i === 0
@@ -116,6 +120,7 @@ export function layoutMeasures(
         }
         // (A tied continuation prints no accidental and does not change the measure's accidental state.)
         cur.pieces.push({
+          triplet: n.triplet,
           noteIndex,
           midi: n.midi,
           value,
