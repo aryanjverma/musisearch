@@ -33,7 +33,7 @@ export function FiltersPanel({ facets, error, filters, onChange }: Props) {
         <button type="button" className="filters-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span className="caret">{open ? '▾' : '▸'}</span>
           <span className="panel-title">Filters</span>
-          {count > 0 && <span className="pill accent">{count} active</span>}
+          {count > 0 && <span className="filter-count">{count} active</span>}
         </button>
         {count > 0 && (
           <button type="button" className="link small" onClick={() => onChange({})}>

@@ -14,8 +14,8 @@ interface Props {
 }
 
 const MODE_HELP: Record<Mode, string> = {
-  exact: 'Matches the same key you entered, in any octave.',
-  any: 'Matches the melody’s shape in any key and reports the transposition.',
+  exact: 'Same key as entered.',
+  any: 'Any key; transposition reported.',
 }
 
 export function QueryBar(p: Props) {
@@ -60,7 +60,7 @@ export function QueryBar(p: Props) {
           disabled={p.pitchedCount === 0}
           title="Play the query (Space)"
         >
-          {p.playing ? '■ Stop' : '▶ Play'} <kbd>Space</kbd>
+          {p.playing ? 'Stop' : 'Play'}
         </button>
         <button
           type="button"
@@ -70,12 +70,12 @@ export function QueryBar(p: Props) {
           disabled={tooShort || p.searching}
           title="Search (Enter)"
         >
-          {p.searching ? 'Searching…' : 'Search'} <kbd>Enter</kbd>
+          {p.searching ? 'Searching…' : 'Search'}
         </button>
       </div>
       {tooShort && p.noteCount > 0 && (
-        <p className="warn small" role="status">
-          Enter at least {MIN_QUERY_NOTES} notes to search ({p.pitchedCount} so far; rests don’t count).
+        <p className="warn" role="status">
+          At least {MIN_QUERY_NOTES} pitched notes required ({p.pitchedCount} so far).
         </p>
       )}
     </div>

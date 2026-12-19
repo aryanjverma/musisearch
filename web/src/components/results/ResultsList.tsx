@@ -19,14 +19,7 @@ export function ResultsList({ state, playback, onRetry, hasFilters }: Props) {
   if (state.status === 'idle') {
     return (
       <div className="empty-state">
-        <div className="empty-icon" aria-hidden="true">
-          ♫
-        </div>
-        <h2>Search sheet music by melody</h2>
-        <p className="muted">
-          Enter at least four notes — pitches and rhythm — then press <kbd>Enter</kbd>. Rests are fine, chords aren’t.
-          Results show where the melody appears, rendered as sheet music.
-        </p>
+        <p>Enter at least 4 notes and press Search.</p>
       </div>
     )
   }
@@ -54,7 +47,7 @@ export function ResultsList({ state, playback, onRetry, hasFilters }: Props) {
     return (
       <div className="results" aria-busy="true">
         {[0, 1, 2].map((i) => (
-          <div key={i} className="card result skeleton-card">
+          <div key={i} className="result skeleton-card">
             <div className="skeleton line" />
             <div className="skeleton line short" />
             <div className="skeleton" />
@@ -68,22 +61,21 @@ export function ResultsList({ state, playback, onRetry, hasFilters }: Props) {
     <div className={`results ${loading ? 'stale' : ''}`} aria-busy={loading}>
       <div className="results-meta">
         <span>
-          <strong>{response.results.length}</strong> {response.results.length === 1 ? 'match' : 'matches'}
+          {response.results.length} {response.results.length === 1 ? 'match' : 'matches'}
         </span>
-        <span className="muted small">
+        <span className="muted">
           {response.mode === 'exact' ? 'exact key' : 'any key'} · {response.queryNoteCount} notes ·{' '}
           {response.candidatesConsidered.toLocaleString()} candidates · {response.tookMs.toFixed(1)} ms
         </span>
-        {loading && <span className="pill">Updating…</span>}
+        {loading && <span className="muted">Updating…</span>}
       </div>
       {response.results.length === 0 ? (
-        <div className="empty-state">
-          <h2>No matches</h2>
-          <p className="muted">
+        <div className="empty-state" style={{ border: 0, borderRadius: 0 }}>
+          <p>
             {response.mode === 'exact'
-              ? 'Try “Any key” — the piece may be in a different key than you entered.'
-              : 'Check the notes and rhythm, or try a longer or shorter fragment.'}
-            {hasFilters && ' Filters are active — clearing them may help.'}
+              ? 'No matches in this key. Try Any key.'
+              : 'No matches. Check notes and rhythm.'}
+            {hasFilters && ' Active filters may be limiting results.'}
           </p>
         </div>
       ) : (
