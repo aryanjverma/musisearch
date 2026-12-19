@@ -129,7 +129,7 @@ export function NoteInputToolbar(p: Props) {
         <button type="button" className={`nit-btn ${p.tripletActive ? 'on' : ''}`}
           aria-label="Triplet" aria-pressed={p.tripletActive}
           disabled={!p.tripletActive && !p.tripletAllowed}
-          title="Triplet (Ctrl+3): half, quarter, eighth or sixteenth; must fit before the bar line. Delete any member to remove the group."
+          title="Triplet (Ctrl+3): half, quarter, eighth or sixteenth; must fit before the bar line. Delete turns a triplet note into a rest."
           onMouseDown={keepFocus} onClick={p.onTriplet}>
           <span aria-hidden="true">3</span>
         </button>

@@ -142,14 +142,21 @@ function tripletObjects(pieces: Piece[], notes: StaveNote[]) {
 }
 
 function measureBeams(pieces: Piece[], notes: StaveNote[], ts: string) {
-  const beams = Beam.generateBeams(notes.filter((_, i) => pieces[i].triplet === undefined),
-    { groups: Beam.getDefaultBeamGroups(ts), beamRests: false })
+  const beams: Beam[] = []
+  let normal: StaveNote[] = []
+  const flush = () => {
+    beams.push(...Beam.generateBeams(normal, { groups: Beam.getDefaultBeamGroups(ts), beamRests: false }))
+    normal = []
+  }
   const groups = new Map<number, StaveNote[]>()
   pieces.forEach((p, i) => {
+    if (p.triplet === undefined) normal.push(notes[i])
+    else flush()
     if (p.triplet !== undefined && (p.value === 'eighth' || p.value === 'sixteenth')) {
       groups.set(p.triplet, [...(groups.get(p.triplet) ?? []), notes[i]])
     }
   })
+  flush()
   for (const group of groups.values()) beams.push(...Beam.generateBeams(group, { beamRests: true }))
   return beams
 }
@@ -268,6 +275,8 @@ function engrave(host: HTMLDivElement, input: EngraveInput): Geo {
         })
         const tuplets = tripletObjects(m.pieces, notes)
         const beams = measureBeams(m.pieces, notes, tsSpec)
+        // Auto-beaming hides tuplet brackets by default; this editor always shows them.
+        tuplets.forEach((t) => t.setBracketed(true))
         const voice = voiceFor(notes)
         notes.forEach((n) => n.setStave(stave))
         const room = stave.getNoteEndX() - stave.getNoteStartX() - 12

@@ -1,5 +1,5 @@
 use musisearch_engine::ingest;
-use musisearch_engine::{search, Catalog, Mode, SearchOptions, SearchRequest};
+use musisearch_engine::{Catalog, Mode, SearchOptions, SearchRequest, search};
 use std::path::Path;
 
 #[test]
@@ -16,7 +16,16 @@ fn triplet_musicxml_onsets_and_rhythm_match() {
         .into_iter()
         .map(|pitch| (Some(pitch), 1.0 / 3.0))
         .collect();
-    let out = search(&catalog, &SearchRequest::new(&query, Mode::Exact), &SearchOptions::default()).unwrap();
-    let hit = out.hits.iter().find(|hit| catalog.songs[hit.song as usize].meta.title == "Triplet Fixture").expect("triplet query matches fixture");
+    let out = search(
+        &catalog,
+        &SearchRequest::new(&query, Mode::Exact),
+        &SearchOptions::default(),
+    )
+    .unwrap();
+    let hit = out
+        .hits
+        .iter()
+        .find(|hit| catalog.songs[hit.song as usize].meta.title == "Triplet Fixture")
+        .expect("triplet query matches fixture");
     assert_eq!(hit.rhythm, 1.0);
 }

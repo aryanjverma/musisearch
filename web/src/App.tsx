@@ -232,7 +232,7 @@ export default function App() {
   const targetNote = targetIndex !== null ? q.notes[targetIndex] : null
   const targetSummary =
     targetIndex !== null && targetNote
-      ? `Note ${targetIndex + 1} (${targetNote.midi === null ? 'rest' : spelledName(spell(targetNote.midi, q.keyFifths))}, ${targetNote.dotted ? 'dotted ' : ''}${DURATION_LABEL[targetNote.value].toLowerCase()})`
+      ? `Note ${targetIndex + 1} (${targetNote.midi === null ? 'rest' : spelledName(spell(targetNote.midi, q.keyFifths))}, ${targetNote.triplet !== undefined ? 'triplet ' : ''}${targetNote.dotted ? 'dotted ' : ''}${DURATION_LABEL[targetNote.value].toLowerCase()})`
       : null
   const filterCount = activeFilterCount(filters)
 
@@ -318,7 +318,7 @@ export default function App() {
                     <span className="mode-badge">Note input</span>{' '}
                     {targetSummary ? (
                       <>
-                        {targetSummary} — type a letter, <kbd>↑</kbd>/<kbd>↓</kbd>, or <kbd>.</kbd> to dot · <kbd>Esc</kbd> to
+                        {targetSummary} — type a letter, <kbd>↑</kbd>/<kbd>↓</kbd>{targetNote?.triplet === undefined && <>, or <kbd>.</kbd> to dot</>} · <kbd>Esc</kbd> to
                         leave
                       </>
                     ) : (
@@ -331,7 +331,7 @@ export default function App() {
                 ) : q.selected !== null ? (
                   <>
                     {targetSummary ?? `Note ${q.selected + 1}`} selected — type a letter, <kbd>↑</kbd>/<kbd>↓</kbd>,{' '}
-                    <kbd>.</kbd> to dot, or drag to change its pitch
+                    {targetNote?.triplet === undefined && <><kbd>.</kbd> to dot, or </>}drag to change its pitch
                   </>
                 ) : (
                   <>

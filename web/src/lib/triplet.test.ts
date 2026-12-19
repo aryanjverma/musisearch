@@ -42,15 +42,17 @@ describe('triplet entry', () => {
     expect(canStartTriplet(filled)).toBe(false)
   })
 
-  it('preserves pitch editing, whole-group deletion and exact undo/redo including entry state', () => {
+  it('preserves pitch editing, rest deletion and exact undo/redo including entry state', () => {
     const s = reduce(start(), { type: 'insertNote', midi: 60 }, { type: 'insertNote', midi: 62 }, { type: 'insertNote', midi: 64 })
     const pitched = queryReducer(s, { type: 'setPitch', index: 1, midi: 67 })
     expect(pitched.notes[1].triplet).toBe(s.notes[1].triplet)
     expect(noteQuarters(pitched.notes[1])).toBe(1 / 3)
     const removed = queryReducer(pitched, { type: 'deleteAt', index: 1 })
-    expect(removed.notes).toHaveLength(0)
+    expect(removed.notes).toHaveLength(3)
+    expect(removed.notes[1].midi).toBeNull()
     expect(queryReducer(removed, { type: 'undo' }).notes).toEqual(pitched.notes)
-    expect(reduce(removed, { type: 'undo' }, { type: 'redo' }).notes).toEqual([])
+    expect(reduce(removed, { type: 'undo' }, { type: 'redo' }).notes).toEqual(removed.notes)
+    expect(queryReducer(s, { type: 'toggleDot' })).toBe(s)
     expect(queryReducer(s, { type: 'undo' }).tripletEntry?.slot).toBe(2)
   })
 

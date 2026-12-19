@@ -133,7 +133,7 @@ export const SHORTCUTS: { keys: string[][]; action: string }[] = [
   { keys: [['A'], ['B'], ['C'], ['D'], ['E'], ['F'], ['G']], action: 'Enter that note (closest octave, key signature applied); replaces a selected note’s pitch' },
   { keys: [['1'], ['7']], action: '64th, 32nd, 16th, 8th, quarter, half, whole' },
   { keys: [['.']], action: 'Toggle dot' },
-  { keys: [['Ctrl', '3']], action: 'Enter three triplet notes; group must fit before the bar line; deleting a member removes the group' },
+  { keys: [['Ctrl', '3']], action: 'Enter three triplet notes; group must fit before the bar line; deleting a member turns it into a rest' },
   { keys: [['0']], action: 'Rest (replaces a selected note)' },
   { keys: [['↑'], ['↓']], action: 'Selected / last note up / down a semitone' },
   { keys: [['Ctrl', '↑'], ['Ctrl', '↓']], action: 'Up / down an octave' },

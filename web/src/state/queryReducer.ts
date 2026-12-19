@@ -160,9 +160,8 @@ function removeAt(state: QueryState, index: number, selectAfter: 'prev' | 'next'
   if (index < 0 || index >= state.notes.length) return state
   const group = state.notes[index].triplet
   if (group !== undefined) {
-    const first = state.notes.findIndex((n) => n.triplet === group)
-    const notes = state.notes.filter((n) => n.triplet !== group)
-    return commit(state, { notes, selected: null, cursor: Math.min(first, notes.length), tripletEntry: null })
+    // Keep its time slot, so deleting cannot move a later group across a bar line.
+    return updateAt(state, index, { midi: null })
   }
   const notes = state.notes.filter((_, i) => i !== index)
   let selected: number | null = null
