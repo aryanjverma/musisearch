@@ -244,3 +244,167 @@ The earlier tables sample queries from **every** indexed line, including bass an
 6. **Memory compactness:** storing `onset`/`dur`/`beat` as `f32` (or quantized integers) would cut `Note` from 32 B to 16–20 B, saving another ~300–400 MiB at 24.4M notes.
 7. **Partitioning:** if scaling beyond ~250k scores (150M+ notes), partitioning the inverted index by key signature, time signature, or tempo bucket will keep voting slices cache-resident and bound memory growth.
 8. **Empty scores:** 286 of 39,063 imported PDMX files (0.73%) parsed cleanly with 0 usable lines (e.g. <4 pitched notes, percussion-only, or unpitched parts); filtering them out during import or logging them distinctly will tidy catalog stats.
+
+## Accuracy work
+
+Implementation: `841f4e4`, branch `aryanjverma/ms-accuracy`. Baseline searches
+use the search module from `cad22d2`; both binaries use the same benchmark CLI
+(including the short-line duplicate-check fix in `b53e7e7`). All rows below
+use 500 queries, seed 42, index path, `--no-brute --no-par`. Main suites sample
+`--source any --min-distinct 1`; percentages are strict source-song recall.
+The v1 full-corpus A/B processes load an identical snapshot copied to a temporary
+file, preserving the read-only corpus and its original catalog ordering.
+
+The final algorithm adds a bounded fallback for queries of at most eight notes
+whose retained diagonals do not cover all query grams exactly. It corrects one
+note per four-note gram by +/-1 or +/-2 semitones, including both adjacent
+intervals for interior notes. Exact keys receive twice the posting-rarity weight
+of corrected keys; each query gram position contributes once per diagonal.
+Ties prefer top lines. The original 300 candidates remain, with at most 900
+additional candidates, 400,000 extra postings, and a 50,000-posting per-list cap.
+No index/model layouts, verification scores, or HTTP contracts change. Queries
+longer than eight notes keep the original retrieval and verification path.
+
+An unconditional 80,000-posting / 600-candidate prototype reduced six-note
+error-free top-1 by 0.8 percentage points on 10k and was rejected. The final
+support gate preserves strong exact candidates and avoids unnecessary fallback.
+Fuzzy recovery still spends additional bounded work on difficult short queries;
+the tables expose that tail-latency cost rather than treating it as free recall.
+
+### v1 `pdmx-piano-10k`
+
+| Notes | Errors | Mode | Before top-1 / top-10 | After top-1 / top-10 | Before p50 / p95 ms | After p50 / p95 ms |
+|---:|---:|---|---:|---:|---:|---:|
+| 6 | 0 | any | 44.4% / 69.6% | 45.0% / 71.6% | 5.136 / 29.934 | 2.586 / 54.732 |
+| 6 | 0 | exact | 67.0% / 85.8% | 68.8% / 89.8% | 2.385 / 6.724 | 1.353 / 10.772 |
+| 6 | 1 | any | 4.2% / 7.8% | 10.4% / 19.8% | 3.494 / 9.558 | 2.990 / 23.727 |
+| 6 | 1 | exact | 10.6% / 22.4% | 16.4% / 39.4% | 1.202 / 5.457 | 2.683 / 8.512 |
+| 8 | 0 | any | 77.2% / 91.0% | 77.6% / 92.0% | 6.203 / 16.391 | 3.682 / 49.809 |
+| 8 | 0 | exact | 84.6% / 91.2% | 88.6% / 97.0% | 3.300 / 8.609 | 1.665 / 19.340 |
+| 8 | 1 | any | 28.4% / 39.6% | 36.8% / 60.8% | 4.695 / 11.351 | 22.938 / 50.624 |
+| 8 | 1 | exact | 46.4% / 65.6% | 55.0% / 84.2% | 1.927 / 5.594 | 6.439 / 17.382 |
+| 12 | 0 | any | 92.6% / 97.2% | 92.6% / 97.2% | 9.100 / 18.855 | 5.513 / 10.918 |
+| 12 | 0 | exact | 93.8% / 96.4% | 93.8% / 96.4% | 4.189 / 12.628 | 2.744 / 7.910 |
+| 12 | 1 | any | 82.6% / 92.6% | 82.6% / 92.6% | 7.140 / 14.270 | 5.177 / 9.577 |
+| 12 | 1 | exact | 89.0% / 93.8% | 89.0% / 93.8% | 3.258 / 8.581 | 2.006 / 5.284 |
+
+Host load varied during these measurements. In particular, unchanged 12-note
+searches became faster as concurrent compilation ended; this is not an algorithmic
+speedup. Repeated full-corpus A/B ratios below assess the protected latency budget.
+
+### v1 `pdmx-piano-all`
+
+| Notes | Errors | Mode | Before top-1 / top-10 | After top-1 / top-10 | Before p50 / p95 ms | After p50 / p95 ms |
+|---:|---:|---|---:|---:|---:|---:|
+| 6 | 0 | any | 31.8% / 56.4% | 32.4% / 57.6% | 3.616 / 96.189 | 3.687 / 134.429 |
+| 6 | 0 | exact | 52.0% / 78.6% | 52.2% / 80.6% | 1.401 / 8.535 | 1.395 / 17.180 |
+| 6 | 1 | any | 1.8% / 3.6% | 5.2% / 11.6% | 2.297 / 11.846 | 3.605 / 39.996 |
+| 6 | 1 | exact | 4.4% / 11.8% | 7.6% / 24.6% | 1.144 / 2.436 | 1.931 / 12.927 |
+| 8 | 0 | any | 68.4% / 86.0% | 69.6% / 87.0% | 4.974 / 16.459 | 8.080 / 66.440 |
+| 8 | 0 | exact | 81.6% / 91.4% | 83.6% / 94.2% | 2.013 / 5.794 | 1.989 / 34.778 |
+| 8 | 1 | any | 15.8% / 26.2% | 24.0% / 45.0% | 4.298 / 12.485 | 41.718 / 55.534 |
+| 8 | 1 | exact | 30.2% / 51.6% | 39.4% / 72.6% | 1.542 / 3.227 | 12.461 / 26.722 |
+| 12 | 0 | any | 89.4% / 96.6% | 89.4% / 96.6% | 11.420 / 27.040 | 9.320 / 19.743 |
+| 12 | 0 | exact | 92.2% / 97.2% | 92.2% / 97.2% | 3.664 / 11.765 | 3.002 / 7.069 |
+| 12 | 1 | any | 72.8% / 86.4% | 72.8% / 86.4% | 7.697 / 18.315 | 7.686 / 17.588 |
+| 12 | 1 | exact | 86.6% / 94.2% | 86.6% / 94.2% | 2.533 / 5.494 | 2.529 / 5.528 |
+
+Strict and duplicate-aware error-free recall are non-regressing in every case
+on both corpora. Noisy six-note any-key top-10 improves 3.2x at full scale;
+noisy eight-note any-key top-10 gains 18.8 percentage points.
+
+### Repeated latency check
+
+The full v1 processes ran A, B, A, B sequentially. The first pair ran the full
+suite; the second repeated the budget case: 12 notes, no errors, any-key mode.
+
+| Pair | Baseline p95 ms | Candidate p95 ms | Candidate / baseline | Candidate max ms |
+|---|---:|---:|---:|---:|
+| A1 / B1 | 27.040 | 19.743 | 0.73x | 166.598 |
+| A2 / B2 | 19.022 | 19.883 | 1.05x | 148.485 |
+
+Both candidate p95 measurements satisfy the 25 ms requirement directly. The
+conservative repeated ratio, applied to the documented 12.3 ms baseline as
+requested for the shared-load run, is approximately 12.9 ms. This protects the
+long-query budget; it does not imply that short-query fuzzy retrieval is free.
+
+### Top-line queries with at least three distinct pitches
+
+These cases use `--source top --min-distinct 3 --errors 1`, 500 queries and
+seed 42. Each recall cell is top-1 / top-10. Equivalent recall uses the CLI's
+`top1~` / `top10~` columns, which also accept identical melodies in other scores.
+
+| Corpus | Notes | Mode | Strict before -> after | Equivalent before -> after | p95 ms before -> after |
+|---|---:|---|---:|---:|---:|
+| v1 10k | 8 | any | 25.4% / 35.4% -> 46.4% / 67.6% | 29.2% / 41.8% -> 50.4% / 71.6% | 8.517 -> 47.106 |
+| v1 10k | 8 | exact | 48.8% / 66.4% -> 62.6% / 88.2% | 51.0% / 68.4% -> 65.4% / 89.8% | 2.842 -> 16.723 |
+| v1 10k | 12 | any | 88.2% / 95.4% -> 88.2% / 95.4% | 91.2% / 96.2% -> 91.2% / 96.2% | 20.423 -> 16.868 |
+| v1 10k | 12 | exact | 94.6% / 97.6% -> 94.6% / 97.6% | 96.4% / 97.6% -> 96.4% / 97.6% | 7.390 -> 5.358 |
+| v1 all | 8 | any | 11.0% / 17.0% -> 24.4% / 40.8% | 14.8% / 23.4% -> 30.4% / 45.4% | 10.112 -> 54.480 |
+| v1 all | 8 | exact | 25.6% / 41.6% -> 43.0% / 74.2% | 30.2% / 46.2% -> 50.6% / 78.6% | 3.483 -> 28.846 |
+| v1 all | 12 | any | 72.8% / 86.6% -> 72.8% / 86.6% | 81.2% / 87.6% -> 81.2% / 87.6% | 16.904 -> 17.009 |
+| v1 all | 12 | exact | 87.2% / 96.6% -> 87.2% / 96.6% | 93.6% / 96.8% -> 93.6% / 96.8% | 5.606 -> 5.654 |
+
+### Optional cleaner corpus: `pdmx-piano-v2-all`
+
+The v2 corpus contains 16,105 songs, 98,351 lines and 17,220,357 notes. The same
+500-query, seed-42 suite gives the following results. A temporary snapshot is
+built once and reused, leaving the corpus read-only. Error-free recall is also
+non-regressing in all measured v2 cases.
+
+| Notes | Errors | Mode | Before top-1 / top-10 | After top-1 / top-10 | Before p50 / p95 ms | After p50 / p95 ms |
+|---:|---:|---|---:|---:|---:|---:|
+| 6 | 0 | any | 44.8% / 69.4% | 44.8% / 70.0% | 3.604 / 81.188 | 2.683 / 108.566 |
+| 6 | 0 | exact | 67.2% / 84.6% | 68.4% / 88.2% | 1.355 / 8.035 | 1.208 / 18.785 |
+| 6 | 1 | any | 1.8% / 5.0% | 6.2% / 14.8% | 2.275 / 10.278 | 3.750 / 42.676 |
+| 6 | 1 | exact | 5.6% / 17.0% | 9.4% / 30.2% | 1.168 / 3.304 | 2.474 / 9.748 |
+| 8 | 0 | any | 74.8% / 87.2% | 76.4% / 88.6% | 5.421 / 13.917 | 5.481 / 57.584 |
+| 8 | 0 | exact | 83.6% / 89.0% | 87.6% / 94.4% | 1.906 / 9.289 | 1.649 / 25.665 |
+| 8 | 1 | any | 19.2% / 29.6% | 31.2% / 50.8% | 4.282 / 10.133 | 34.197 / 51.764 |
+| 8 | 1 | exact | 36.8% / 54.6% | 46.6% / 76.4% | 1.565 / 6.146 | 8.319 / 22.786 |
+| 12 | 0 | any | 91.8% / 96.6% | 91.8% / 96.6% | 8.443 / 15.766 | 7.519 / 15.425 |
+| 12 | 0 | exact | 92.4% / 95.6% | 92.4% / 95.6% | 3.037 / 12.271 | 2.399 / 11.489 |
+| 12 | 1 | any | 76.2% / 87.2% | 76.2% / 87.2% | 8.388 / 15.730 | 7.094 / 15.219 |
+| 12 | 1 | exact | 86.6% / 92.6% | 86.6% / 92.6% | 2.650 / 9.907 | 2.295 / 9.437 |
+
+The corresponding `--source top --min-distinct 3 --errors 1` cases are:
+
+| Notes | Mode | Strict before -> after | Equivalent before -> after | p95 ms before -> after |
+|---:|---|---:|---:|---:|
+| 8 | any | 19.6% / 28.4% -> 37.6% / 56.2% | 22.4% / 33.4% -> 41.6% / 59.4% | 8.515 -> 49.775 |
+| 8 | exact | 42.4% / 55.8% -> 61.8% / 86.4% | 44.6% / 58.6% -> 64.2% / 88.2% | 2.400 -> 21.215 |
+| 12 | any | 88.0% / 94.4% -> 88.0% / 94.4% | 91.2% / 94.8% -> 91.2% / 94.8% | 14.135 -> 14.275 |
+| 12 | exact | 93.4% / 96.4% -> 93.4% / 96.4% | 95.8% / 96.4% -> 95.8% / 96.4% | 4.731 -> 4.894 |
+
+### Correctness and latency diagnostics
+
+After merging the parser, snapshot and CLI fixes, `cargo test` passes 78 tests
+with two intentionally ignored tests, and `cargo clippy --all-targets` is clean.
+New tests cover an interior wrong note that destroys every exact gram in both
+modes, transposition, filtering, duplicate suppression, the posting-list and
+candidate caps, and the complete-query fast path.
+
+The ignored external scale regression can be run with:
+
+```powershell
+cargo test --release repeated_noisy_query_has_bounded_scale_latency -- --ignored --nocapture
+```
+
+It repeats a captured noisy eight-note query 20 times on the 10k corpus, asserts
+the 1,200-window bound and a 200 ms maximum, and passed with a 53.397 ms maximum.
+Set `MUSISEARCH_SCALE_CORPUS` to override its corpus path. The final full v1 suite
+has a maximum of 192.881 ms across all candidate queries; its repeated 12-note
+budget checks peak at 166.598 and 148.485 ms.
+
+An earlier 40-minute wall-time sample coincided with a 40m37s release-build
+pause despite only about 25 seconds of compiler CPU time, consistent with host suspension.
+It occurred on the unchanged 12-note path, which verifies at most 89,100 alignment
+cells. An additional 1.205-second loaded-run outlier supplied the captured
+eight-note regression above. Both are recorded rather than attributed to an
+unbounded search loop; final repeated measurements stayed below 200 ms. Searches
+over one second now log their complete request, options and candidate count.
+
+The initial full run also exposed a benchmark-only duplicate-check panic on
+matched lines shorter than the query. `b53e7e7` fixes it; the full v1 suite and
+both top-line cases were rebuilt and rerun with the fix before recording the
+tables above.
