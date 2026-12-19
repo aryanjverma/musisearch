@@ -237,13 +237,9 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="logo" aria-hidden="true">
-            ♪
-          </span>
           <span className="brand-name">musisearch</span>
-          <span className="tagline muted">find piano sheet music by humming it into your keyboard</span>
         </div>
-        <HealthPill health={health} />
+        <HealthStatus health={health} />
       </header>
 
       <main className="layout">
@@ -304,33 +300,19 @@ export default function App() {
               onSetPitch={(index, midi) => dispatch({ type: 'setPitch', index, midi })}
               onPreview={(midi) => void previewNote(midi, 0.5)}
             />
-            <div className="staff-status muted small">
+            <div className="staff-status muted">
               <span aria-live="polite">
                 {q.inputMode ? (
                   <>
                     <span className="mode-badge">Note input</span>{' '}
-                    {targetSummary ? (
-                      <>
-                        {targetSummary} — type a letter, <kbd>↑</kbd>/<kbd>↓</kbd>, or <kbd>.</kbd> to dot · <kbd>Esc</kbd> to
-                        leave
-                      </>
-                    ) : (
-                      <>
-                        Click the staff or type <kbd>A</kbd>–<kbd>G</kbd> to add notes at the blue caret · <kbd>Esc</kbd> to
-                        leave
-                      </>
-                    )}
+                    {targetSummary
+                      ? `${targetSummary} — letters, ↑/↓ or . to edit`
+                      : '— click the staff or type letter keys'}
                   </>
                 ) : q.selected !== null ? (
-                  <>
-                    {targetSummary ?? `Note ${q.selected + 1}`} selected — type a letter, <kbd>↑</kbd>/<kbd>↓</kbd>,{' '}
-                    <kbd>.</kbd> to dot, or drag to change its pitch
-                  </>
+                  <>{targetSummary ?? `Note ${q.selected + 1}`} selected — letters, ↑/↓, . or drag to edit</>
                 ) : (
-                  <>
-                    Press <kbd>N</kbd> (or the pen button) for note input, or just type <kbd>A</kbd>–<kbd>G</kbd>. Click a note
-                    to select it.
-                  </>
+                  <>Click a note to select, or press N for note input</>
                 )}
               </span>
               <span className="staff-count">
@@ -368,7 +350,7 @@ export default function App() {
               </span>
               <span className="panel-title">Keyboard shortcuts</span>
             </summary>
-            <p className="muted small">MuseScore note-input shortcuts.</p>
+            <p className="muted small">MuseScore-style note input.</p>
             <dl>
               {SHORTCUTS.map((sc) => (
                 <Fragment key={sc.action}>
@@ -408,22 +390,22 @@ export default function App() {
   )
 }
 
-function HealthPill({ health }: { health: Health }) {
-  if (health.status === 'checking') return <span className="pill">Connecting…</span>
+function HealthStatus({ health }: { health: Health }) {
+  if (health.status === 'checking') return <span className="status-text">Connecting…</span>
   if (health.status === 'down')
     return (
-      <span className="pill bad" title={health.message}>
-        ● Server offline
+      <span className="status-text pill bad" title={health.message}>
+        Server offline
       </span>
     )
   const d = health.data
   return (
     <span
-      className="pill good"
+      className="status-text"
       title={`${d.lineCount.toLocaleString()} lines · ${d.noteCount.toLocaleString()} notes · index built in ${d.buildMs} ms · v${d.version}`}
     >
-      ● {d.songCount} {d.songCount === 1 ? 'song' : 'songs'}
-      {MOCK_MODE ? ' · mock data' : ''}
+      {d.songCount.toLocaleString()} scores
+      {MOCK_MODE ? ' (mock)' : ''}
     </span>
   )
 }

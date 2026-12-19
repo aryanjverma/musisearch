@@ -10,16 +10,9 @@ const ROWS: { key: keyof ScoreBreakdown; label: string; weight: string }[] = [
 
 /** Overall match score with a hover/focus tooltip that breaks it down. */
 export function ScoreBar({ score, breakdown }: { score: number; breakdown: ScoreBreakdown }) {
-  const level = score >= 0.85 ? 'high' : score >= 0.65 ? 'mid' : 'low'
   return (
     <div className="score" tabIndex={0} aria-label={`Match ${percent(score)}`}>
-      <div className="score-top">
-        <span className="score-num">{percent(score)}</span>
-        <span className="muted tiny-text">match</span>
-      </div>
-      <div className="score-track">
-        <div className={`score-fill ${level}`} style={{ width: percent(score) }} />
-      </div>
+      <span className="score-num">{percent(score)}</span>
       <div className="tooltip" role="tooltip">
         <div className="tooltip-title">Score breakdown</div>
         {ROWS.map((r) => (

@@ -13,11 +13,10 @@ interface Props {
   playback: Playback
 }
 
-export function ResultCard({ result, mode, queryNoteCount, playback }: Props) {
+export function ResultCard({ result, mode, playback }: Props) {
   const { song, line, span } = result
   const playId = `result-${result.rank}-${song.id}-${line.lineId}-${span.startMeasure}`
   const playing = playback.playingId === playId
-  const aligned = result.matchedNotes.filter((n) => n.queryIndex !== null).length
 
   const onPlay = () => {
     if (playing) playback.stop()
@@ -28,39 +27,38 @@ export function ResultCard({ result, mode, queryNoteCount, playback }: Props) {
       )
   }
 
+  const metaBits = songMetaBits(song)
+  const showTransposition = mode === 'any' || result.transposition !== 0
+
   return (
-    <article className="card result">
+    <article className="result">
       <header className="result-head">
         <span className="rank" aria-label={`Rank ${result.rank}`}>
-          {result.rank}
+          {result.rank}.
         </span>
         <div className="result-title">
           <h3>{song.title}</h3>
-          <div className="muted small">
+          <div className="result-meta">
             {song.composer ?? 'Unknown composer'}
-            {songMetaBits(song).map((b) => (
-              <span key={b}> · {b}</span>
-            ))}
+            {metaBits.length > 0 && <> · {metaBits.join(' · ')}</>}
           </div>
         </div>
         <ScoreBar score={result.score} breakdown={result.scoreBreakdown} />
       </header>
 
-      <div className="result-tags">
-        <span className="tag strong">{measureRange(span)}</span>
-        <span className="tag">{lineLabel(line)}</span>
-        {(mode === 'any' || result.transposition !== 0) && (
-          <span className={`tag ${result.transposition !== 0 ? 'accent' : ''}`} title="Score pitch = your pitch + transposition">
-            {transpositionLabel(result.transposition)}
-          </span>
+      <div className="result-detail">
+        <span>{measureRange(span)}</span>
+        <span className="sep">{lineLabel(line)}</span>
+        {showTransposition && <span className="sep">{transpositionLabel(result.transposition)}</span>}
+        {result.themeId !== null && (
+          <>
+            <span className="sep">
+              <ThemeBadge themeId={result.themeId} />
+            </span>
+          </>
         )}
-        {result.themeId !== null && <ThemeBadge themeId={result.themeId} />}
-        {song.genres.map((g) => (
-          <span key={g} className="tag genre">
-            {g}
-          </span>
-        ))}
-        <span className="tag subtle">{song.format === 'musicxml' ? 'MusicXML' : 'MIDI'}</span>
+        {song.genres.length > 0 && <span className="sep">{song.genres.join(', ')}</span>}
+        <span className="sep">{song.format === 'musicxml' ? 'MusicXML' : 'MIDI'}</span>
       </div>
 
       {song.format === 'musicxml' ? (
@@ -70,19 +68,10 @@ export function ResultCard({ result, mode, queryNoteCount, playback }: Props) {
       )}
 
       <footer className="result-foot">
-        <button type="button" className="btn small" onClick={onPlay}>
-          {playing ? '■ Stop' : '▶ Play matched notes'}
+        <button type="button" className="btn text small" onClick={onPlay}>
+          {playing ? 'Stop' : 'Play'}
         </button>
-        <span className="muted tiny-text">
-          {aligned}/{queryNoteCount} query notes aligned
-          {!isHashName(song.fileName) && <> · {song.fileName}</>}
-        </span>
       </footer>
     </article>
   )
-}
-
-/** PDMX stores files under content hashes (e.g. "QmUAka…7ii.mxl"); those names mean nothing to users. */
-function isHashName(name: string): boolean {
-  return /^Qm[1-9A-HJ-NP-Za-km-z]{40,}\.\w+$/.test(name)
 }

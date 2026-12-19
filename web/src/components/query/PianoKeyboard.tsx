@@ -17,7 +17,7 @@ for (let m = KEYBOARD_LOW; m <= KEYBOARD_HIGH; m++) if (isBlackKey(m)) BLACK_KEY
 const WHITE_W = 100 / WHITE_KEYS.length
 
 /** Collapsible, clickable C3–C6 keyboard: inserts at the caret (or replaces the selected note's pitch). */
-export function PianoKeyboard({ active, onNote, open, onToggle, replacing }: Props) {
+export function PianoKeyboard({ active, onNote, open, onToggle, replacing: _replacing }: Props) {
   const renderKey = (m: number) => {
     const black = isBlackKey(m)
     const whiteIndex = WHITE_KEYS.findIndex((w) => w > m) // first white key to the right
@@ -50,9 +50,6 @@ export function PianoKeyboard({ active, onNote, open, onToggle, replacing }: Pro
           <span className="caret">{open ? '▾' : '▸'}</span>
           <span className="small">Piano keyboard</span>
         </button>
-        {open && (
-          <span className="muted small">{replacing ? 'Replaces the selected note’s pitch' : 'Inserts at the caret'}</span>
-        )}
       </div>
       {open && (
         <div className="keyboard" role="group" aria-label="Piano keyboard">
