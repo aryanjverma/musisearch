@@ -95,6 +95,10 @@ fn equivalent_hit(
     }
     let src = &cat.lines[q.line as usize].notes[q.start..q.start + len];
     let notes = &cat.lines[hit.line as usize].notes;
+    // a matched line shorter than the query cannot contain the whole passage
+    if notes.len() < len {
+        return false;
+    }
     let lo = hit.start.saturating_sub(2);
     let hi = (hit.end + 2).min(notes.len().saturating_sub(len));
     (lo..=hi).any(|s| {
