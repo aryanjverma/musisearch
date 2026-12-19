@@ -74,9 +74,15 @@ export function ResultCard({ result, mode, queryNoteCount, playback }: Props) {
           {playing ? '■ Stop' : '▶ Play matched notes'}
         </button>
         <span className="muted tiny-text">
-          {aligned}/{queryNoteCount} query notes aligned · {song.fileName}
+          {aligned}/{queryNoteCount} query notes aligned
+          {!isHashName(song.fileName) && <> · {song.fileName}</>}
         </span>
       </footer>
     </article>
   )
+}
+
+/** PDMX stores files under content hashes (e.g. "QmUAka…7ii.mxl"); those names mean nothing to users. */
+function isHashName(name: string): boolean {
+  return /^Qm[1-9A-HJ-NP-Za-km-z]{40,}\.\w+$/.test(name)
 }

@@ -41,6 +41,7 @@ export default function App() {
   const [pianoOpen, setPianoOpen] = useState(true)
   const playback = usePlayback()
   const abortRef = useRef<AbortController | null>(null)
+  const resultsRef = useRef<HTMLElement | null>(null)
 
   const queryNotes = useMemo(() => toQueryNotes(q.notes), [q.notes])
   const pitched = pitchedCount(q.notes)
@@ -100,6 +101,15 @@ export default function App() {
   }, [health.status])
 
   const hasSearched = searchState.status === 'done' || searchState.status === 'loading'
+
+  // The editor sits above the results: when a search finishes, bring the results into view if
+  // they start below the fold (runs after the results have rendered).
+  const doneResponse = searchState.status === 'done' ? searchState.response : null
+  useEffect(() => {
+    const el = resultsRef.current
+    if (doneResponse && el && el.getBoundingClientRect().top > window.innerHeight - 120)
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [doneResponse])
 
   const changeMode = (m: Mode) => {
     setMode(m)
@@ -328,9 +338,15 @@ export default function App() {
               onClear={() => dispatch({ type: 'clear' })}
             />
           </div>
+          <div className="query-aux">
           <FiltersPanel facets={facets} error={facets ? null : (healthDownMsg ?? facetsError)} filters={filters} onChange={changeFilters} />
           <details className="panel shortcuts">
-            <summary className="panel-title">Keyboard shortcuts</summary>
+            <summary>
+              <span className="caret" aria-hidden="true">
+                ▸
+              </span>
+              <span className="panel-title">Keyboard shortcuts</span>
+            </summary>
             <p className="muted small">MuseScore note-input shortcuts.</p>
             <dl>
               {SHORTCUTS.map((sc) => (
@@ -355,9 +371,10 @@ export default function App() {
               <dd>In note input, hover to preview and click to add; click a note to select, drag it up/down to change pitch</dd>
             </dl>
           </details>
+          </div>
         </section>
 
-        <section className="results-col" aria-label="Results" aria-live="polite">
+        <section className="results-col" aria-label="Results" aria-live="polite" ref={resultsRef}>
           <ResultsList
             state={searchState}
             playback={playback}

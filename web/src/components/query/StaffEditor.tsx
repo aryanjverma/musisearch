@@ -221,7 +221,9 @@ function engrave(host: HTMLDivElement, input: EngraveInput): Geo {
     geo.systems.push({ top: y + TOP_LINE_OFFSET, clef })
     idxs.forEach((mi, j) => {
       const m = ms[mi]
-      const w = (m.content + heads[j]) * stretch
+      let w = (m.content + heads[j]) * stretch
+      // Run the staff lines across the whole editor: the open last measure takes the leftover width.
+      if (isLastSystem && j === idxs.length - 1 && !m.complete) w = Math.max(w, MARGIN_X + avail - x)
       const stave = new Stave(x, y, w)
       if (j === 0) {
         stave.addClef(clef).addKeySignature(keyVex(keyFifths))

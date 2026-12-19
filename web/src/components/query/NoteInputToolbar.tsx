@@ -16,7 +16,8 @@ const NOTE_GLYPH: Record<DurationName, string> = {
 }
 const DOT_GLYPH = '\uE1E7'
 const REST_GLYPH = '\uE4E5'
-const ACC_GLYPH: Record<AccidentalKind, string> = { sharp: '\uE262', natural: '\uE261', flat: '\uE260' }
+/** Plain Unicode accidentals: VexFlow's bundled Bravura subset lacks the standalone SMuFL ones. */
+const ACC_GLYPH: Record<AccidentalKind, string> = { sharp: '\u266F', natural: '\u266E', flat: '\u266D' }
 const ACC_KEY: Record<AccidentalKind, string> = { sharp: '+', natural: '=', flat: '-' }
 
 const TOOLBAR_DURATIONS: DurationName[] = ['sixtyFourth', 'thirtySecond', 'sixteenth', 'eighth', 'quarter', 'half', 'whole']
@@ -55,6 +56,21 @@ interface Props {
   onClef: (c: ClefSetting) => void
 }
 
+/**
+ * A SMuFL glyph drawn in a fixed SVG box. Bravura's font metrics are huge, so CSS line boxes put
+ * glyphs at unpredictable heights; an explicit SVG baseline keeps every button aligned.
+ * `baseline` is in box units (0 = top, 32 = bottom).
+ */
+function Glyph({ char, baseline, size = 22 }: { char: string; baseline: number; size?: number }) {
+  return (
+    <svg className="nit-glyph" viewBox="0 0 20 32" width="20" height="32" aria-hidden="true">
+      <text x="10" y={baseline} textAnchor="middle" fontFamily="Bravura" fontSize={size}>
+        {char}
+      </text>
+    </svg>
+  )
+}
+
 /** Buttons must not steal focus, so keyboard shortcuts keep working after a click. */
 const keepFocus = (e: MouseEvent) => e.preventDefault()
 
@@ -89,7 +105,7 @@ export function NoteInputToolbar(p: Props) {
             onMouseDown={keepFocus}
             onClick={() => p.onValue(d)}
           >
-            <span className="smufl note">{NOTE_GLYPH[d]}</span>
+            <Glyph char={NOTE_GLYPH[d]} baseline={25} />
             <kbd>{DURATION_KEY[d]}</kbd>
           </button>
         ))}
@@ -102,13 +118,13 @@ export function NoteInputToolbar(p: Props) {
           onMouseDown={keepFocus}
           onClick={p.onToggleDot}
         >
-          <span className="smufl dot">{DOT_GLYPH}</span>
+          <Glyph char={DOT_GLYPH} baseline={22} size={26} />
           <kbd>.</kbd>
         </button>
       </div>
       <div className="nit-group">
         <button type="button" className="nit-btn" aria-label="Rest" title={p.editingSelected ? 'Turn the selected note into a rest (0)' : 'Enter a rest (0)'} onMouseDown={keepFocus} onClick={p.onRest}>
-          <span className="smufl rest">{REST_GLYPH}</span>
+          <Glyph char={REST_GLYPH} baseline={17} />
           <kbd>0</kbd>
         </button>
       </div>
@@ -123,17 +139,21 @@ export function NoteInputToolbar(p: Props) {
             onMouseDown={keepFocus}
             onClick={() => p.onAccidental(k)}
           >
-            <span className="smufl acc">{ACC_GLYPH[k]}</span>
+            <span className="nit-acc">{ACC_GLYPH[k]}</span>
             <kbd>{ACC_KEY[k]}</kbd>
           </button>
         ))}
       </div>
       <div className="nit-group">
         <button type="button" className="nit-btn" aria-label="Undo" title="Undo (Ctrl+Z)" onMouseDown={keepFocus} onClick={p.onUndo} disabled={!p.canUndo}>
-          ↶
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+            <path d="M7 5L3 9l4 4M3.5 9H12a5 5 0 010 10h-2" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
         <button type="button" className="nit-btn" aria-label="Redo" title="Redo (Ctrl+Y / Ctrl+Shift+Z)" onMouseDown={keepFocus} onClick={p.onRedo} disabled={!p.canRedo}>
-          ↷
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+            <path d="M13 5l4 4-4 4M16.5 9H8a5 5 0 000 10h2" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
       </div>
       <div className="nit-group nit-selects">
