@@ -4,7 +4,10 @@
 //! musisearch [--corpus DIR] songs
 //! musisearch [--corpus DIR] themes <song-id>
 //! musisearch [--corpus DIR] search [--mode any|exact] --notes "60:1,62:0.5,r:1,64:1" [--genre x] [--limit n] [--json]
-//! musisearch [--corpus DIR] bench [--queries N] [--len L] [--errors K] [--seed S]
+//! musisearch [--corpus DIR] bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute]
+//!     [--source any|melody|top] [--min-distinct N]
+//!   top1/top10 = the source song ranked 1st / in the top 10; top1~/top10~ also accept a hit
+//!   whose matched passage is the identical melody in another score (duplicates, arrangements).
 //! musisearch import-pdmx --csv <PDMX.csv> --mxl-root <DIR> --out <DIR> [--limit N]
 
 use musisearch_engine::api::types;
@@ -13,7 +16,7 @@ use musisearch_engine::search::{Filters, QueryNote};
 use musisearch_engine::{Catalog, Mode, SearchOptions, SearchRequest, search};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: musisearch [--corpus DIR] <index | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N]>";
+const USAGE: &str = "usage: musisearch [--corpus DIR] <index | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute] [--source any|melody|top] [--min-distinct N] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N]>";
 
 /// Tiny deterministic PRNG (xorshift64*), so benchmarks are reproducible without extra deps.
 struct Rng(u64);
@@ -31,27 +34,115 @@ impl Rng {
 
 struct BenchQuery {
     song: u32,
+    /// Source line and first note of the sampled passage.
+    line: u32,
+    start: usize,
     notes: Vec<QueryNote>,
     transpose: i32,
 }
 
-/// Sample queries from real corpus lines (random line, random start), with an optional
-/// random transposition (any-key) and `errors` wrong notes (±1–2 semitones).
-fn sample_queries(
-    cat: &Catalog,
-    n: usize,
+/// Which lines bench queries are sampled from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum QuerySource {
+    /// Every indexed line (includes bass/accompaniment; harshest).
+    Any,
+    /// Melody-like lines: skylines and voices, no bass lines.
+    Melody,
+    /// Only each song's main top line (what users usually remember).
+    Top,
+}
+
+impl QuerySource {
+    fn parse(s: &str) -> anyhow::Result<Self> {
+        Ok(match s {
+            "any" => Self::Any,
+            "melody" => Self::Melody,
+            "top" => Self::Top,
+            o => anyhow::bail!("bad --source '{o}' (any|melody|top)"),
+        })
+    }
+    fn accepts(self, l: &musisearch_engine::model::Line) -> bool {
+        use musisearch_engine::model::LineKind;
+        match self {
+            Self::Any => true,
+            Self::Melody => l.kind != LineKind::Bass,
+            Self::Top => l.is_top,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SampleSpec {
     len: usize,
     errors: usize,
-    rng: &mut Rng,
-) -> Vec<BenchQuery> {
-    let pool: Vec<_> = cat.lines.iter().filter(|l| l.notes.len() >= len).collect();
+    source: QuerySource,
+    /// Skip passages with fewer distinct pitches than this (e.g. repeated-note filler).
+    min_distinct: usize,
+}
+
+/// True if `line` contains, near the hit span, a passage with exactly the source's
+/// intervals (and, for exact mode, the same pitch classes): an identical melody in another
+/// score (duplicate upload, arrangement, quotation) that the user could not tell apart.
+fn equivalent_hit(
+    cat: &Catalog,
+    q: &BenchQuery,
+    len: usize,
+    exact: bool,
+    hit: &musisearch_engine::search::Hit,
+) -> bool {
+    if hit.song == q.song {
+        return true;
+    }
+    let src = &cat.lines[q.line as usize].notes[q.start..q.start + len];
+    let notes = &cat.lines[hit.line as usize].notes;
+    let lo = hit.start.saturating_sub(2);
+    let hi = (hit.end + 2).min(notes.len().saturating_sub(len));
+    (lo..=hi).any(|s| {
+        let win = &notes[s..s + len];
+        let iv_eq = win.windows(2).zip(src.windows(2)).all(|(a, b)| {
+            a[1].pitch as i32 - a[0].pitch as i32 == b[1].pitch as i32 - b[0].pitch as i32
+        });
+        iv_eq && (!exact || (win[0].pitch as i32 - src[0].pitch as i32).rem_euclid(12) == 0)
+    })
+}
+
+/// Sample queries from real corpus lines (random line, random start), with an optional
+/// random transposition (any-key) and `errors` wrong notes (±1–2 semitones).
+fn sample_queries(cat: &Catalog, n: usize, spec: SampleSpec, rng: &mut Rng) -> Vec<BenchQuery> {
+    let SampleSpec {
+        len,
+        errors,
+        source,
+        min_distinct,
+    } = spec;
+    let pool: Vec<_> = cat
+        .lines
+        .iter()
+        .filter(|l| l.notes.len() >= len && source.accepts(l))
+        .collect();
     if pool.is_empty() {
         return vec![];
     }
+    let distinct = |line: &musisearch_engine::model::Line, start: usize| {
+        let mut p: Vec<u8> = line.notes[start..start + len]
+            .iter()
+            .map(|n| n.pitch)
+            .collect();
+        p.sort_unstable();
+        p.dedup();
+        p.len()
+    };
     (0..n)
         .map(|_| {
-            let line = pool[rng.below(pool.len())];
-            let start = rng.below(line.notes.len() - len + 1);
+            // resample (bounded) until the passage has enough distinct pitches
+            let (mut line, mut start) = (pool[0], 0);
+            for _ in 0..64 {
+                line = pool[rng.below(pool.len())];
+                start = rng.below(line.notes.len() - len + 1);
+                if distinct(line, start) >= min_distinct {
+                    break;
+                }
+            }
             let transpose = rng.below(13) as i32 - 6;
             let mut notes: Vec<QueryNote> = (start..start + len)
                 .map(|i| {
@@ -76,6 +167,8 @@ fn sample_queries(
             }
             BenchQuery {
                 song: line.song,
+                line: line.id,
+                start,
                 notes,
                 transpose,
             }
@@ -93,23 +186,39 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
 fn run_bench_case(
     cat: &Catalog,
     nq: usize,
-    len: usize,
-    errors: usize,
+    spec: SampleSpec,
     seed: usize,
     no_brute: bool,
     par_queries: bool,
 ) -> anyhow::Result<()> {
+    let SampleSpec { len, errors, .. } = spec;
     let mut rng = Rng(seed as u64 | 1);
-    let base = sample_queries(cat, nq, len, errors, &mut rng);
-    anyhow::ensure!(!base.is_empty(), "no line has >= {len} notes");
+    let base = sample_queries(cat, nq, spec, &mut rng);
+    anyhow::ensure!(
+        !base.is_empty(),
+        "no {:?} line has >= {len} notes",
+        spec.source
+    );
     println!(
-        "\nqueries: {} x {len} notes, {errors} wrong note(s), seed {seed}, threads {}",
+        "\nqueries: {} x {len} notes, {errors} wrong note(s), source {:?}, min distinct pitches {}, seed {seed}, threads {}",
         base.len(),
+        spec.source,
+        spec.min_distinct,
         rayon::current_num_threads()
     );
     println!(
-        "{:<6} {:<6} {:>9} {:>9} {:>9} {:>9} {:>8} {:>8} {:>9}",
-        "mode", "path", "p50 ms", "p95 ms", "p99 ms", "max ms", "top1", "top10", "qps(par)"
+        "{:<6} {:<6} {:>9} {:>9} {:>9} {:>9} {:>8} {:>8} {:>8} {:>8} {:>9}",
+        "mode",
+        "path",
+        "p50 ms",
+        "p95 ms",
+        "p99 ms",
+        "max ms",
+        "top1",
+        "top10",
+        "top1~",
+        "top10~",
+        "qps(par)"
     );
     let paths: Vec<(&str, SearchOptions)> = if no_brute {
         vec![(
@@ -139,7 +248,7 @@ fn run_bench_case(
     };
     for mode in [Mode::Any, Mode::Exact] {
         for &(path, opts) in &paths {
-            let reqs: Vec<(u32, SearchRequest)> = base
+            let reqs: Vec<(&BenchQuery, SearchRequest)> = base
                 .iter()
                 .map(|b| {
                     let mut notes = b.notes.clone();
@@ -150,7 +259,7 @@ fn run_bench_case(
                         }
                     }
                     (
-                        b.song,
+                        b,
                         SearchRequest {
                             notes,
                             mode,
@@ -162,17 +271,20 @@ fn run_bench_case(
                 })
                 .collect();
             let mut lat = Vec::with_capacity(reqs.len());
-            let (mut top1, mut top10) = (0usize, 0usize);
-            for (song, req) in &reqs {
+            let (mut top1, mut top10, mut eq1, mut eq10) = (0usize, 0usize, 0usize, 0usize);
+            let exact = mode == Mode::Exact;
+            for (b, req) in &reqs {
                 let t = std::time::Instant::now();
                 let out = search(cat, req, &opts).map_err(|e| anyhow::anyhow!("{e}"))?;
                 lat.push(t.elapsed().as_secs_f64() * 1e3);
-                if out.hits.first().is_some_and(|h| h.song == *song) {
-                    top1 += 1;
-                }
-                if out.hits.iter().take(10).any(|h| h.song == *song) {
-                    top10 += 1;
-                }
+                let top = &out.hits[..out.hits.len().min(10)];
+                top1 += usize::from(top.first().is_some_and(|h| h.song == b.song));
+                top10 += usize::from(top.iter().any(|h| h.song == b.song));
+                eq1 += usize::from(
+                    top.first()
+                        .is_some_and(|h| equivalent_hit(cat, b, len, exact, h)),
+                );
+                eq10 += usize::from(top.iter().any(|h| equivalent_hit(cat, b, len, exact, h)));
             }
             lat.sort_by(f64::total_cmp);
             let qps = if par_queries {
@@ -189,7 +301,7 @@ fn run_bench_case(
             };
             let n = reqs.len() as f64;
             println!(
-                "{:<6} {:<6} {:>9.3} {:>9.3} {:>9.3} {:>9.3} {:>7.1}% {:>7.1}% {:>9.1}",
+                "{:<6} {:<6} {:>9.3} {:>9.3} {:>9.3} {:>9.3} {:>7.1}% {:>7.1}% {:>7.1}% {:>7.1}% {:>9.1}",
                 format!("{mode:?}").to_lowercase(),
                 path,
                 pct(&lat, 0.5),
@@ -198,6 +310,8 @@ fn run_bench_case(
                 lat.last().copied().unwrap_or(0.0),
                 100.0 * top1 as f64 / n,
                 100.0 * top10 as f64 / n,
+                100.0 * eq1 as f64 / n,
+                100.0 * eq10 as f64 / n,
                 qps
             );
         }
@@ -224,6 +338,11 @@ fn bench(
         get("--seed", 42),
     );
     let no_brute = args.iter().any(|a| a == "--no-brute");
+    let source = match args.iter().position(|a| a == "--source") {
+        Some(i) => QuerySource::parse(args.get(i + 1).map(String::as_str).unwrap_or(""))?,
+        None => QuerySource::Any,
+    };
+    let min_distinct = get("--min-distinct", 1);
     let suite = args.iter().any(|a| a == "--suite");
     let no_par = args.iter().any(|a| a == "--no-par");
     print_index_stats(cat, load_stats);
@@ -234,13 +353,25 @@ fn bench(
     if suite {
         for l in [6, 8, 12] {
             for e in [0, 1] {
-                run_bench_case(cat, nq, l, e, seed, no_brute, !no_par)?;
+                let spec = SampleSpec {
+                    len: l,
+                    errors: e,
+                    source,
+                    min_distinct,
+                };
+                run_bench_case(cat, nq, spec, seed, no_brute, !no_par)?;
             }
         }
     } else {
         anyhow::ensure!(len >= 4, "--len must be >= 4");
         anyhow::ensure!(errors == 0 || len >= 3, "--errors needs --len >= 3");
-        run_bench_case(cat, nq, len, errors, seed, no_brute, !no_par)?;
+        let spec = SampleSpec {
+            len,
+            errors,
+            source,
+            min_distinct,
+        };
+        run_bench_case(cat, nq, spec, seed, no_brute, !no_par)?;
     }
     Ok(())
 }
@@ -315,7 +446,10 @@ fn memory_mb() -> Option<(f64, f64)> {
         let mut it = s.split_whitespace();
         let ws: u64 = it.next()?.parse().ok()?;
         let peak: u64 = it.next()?.parse().ok()?;
-        Some((ws as f64 / (1024.0 * 1024.0), peak as f64 / (1024.0 * 1024.0)))
+        Some((
+            ws as f64 / (1024.0 * 1024.0),
+            peak as f64 / (1024.0 * 1024.0),
+        ))
     }
     #[cfg(not(windows))]
     {

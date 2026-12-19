@@ -178,6 +178,40 @@ Brute force was skipped on `10k` and `all` (`--no-brute`) because scanning 6M–
 
 *(Note: Ode to Joy's higher `tookMs` reflects scanning all 39k songs/135k lines for the genre filter.)*
 
+## 6b. Realistic Evaluation (query source + duplicate-aware recall)
+
+The earlier tables sample queries from **every** indexed line, including bass and accompaniment lines, and count a hit as correct only if it is the exact source score. Two `bench` options make the numbers closer to real use:
+
+- `--source any|melody|top` picks which lines queries are sampled from:
+  - `any`: every line (the earlier behavior).
+  - `melody`: skylines and voices, excluding bass lines.
+  - `top`: each song's main top line.
+- `--min-distinct N` skips passages with fewer than N distinct pitches, such as repeated-note filler that nobody would search for.
+- New columns `top1~` / `top10~` also count a hit as correct when its matched passage is the **identical melody** (same intervals; in exact mode also the same pitch class) in another score. PDMX still has many duplicate uploads and arrangements after deduplication, and a user could not tell those apart.
+
+`pdmx-piano-10k`, index path, 300 queries, seed 42 (`--no-brute --no-par`):
+
+| Source | Query | Mode | p50 ms | p95 ms | top-1 | top-10 | top-1~ | top-10~ |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| any, min-distinct 1 | 8 notes, 0 err | any | 4.8 | 14.9 | 79.3% | 93.3% | 94.7% | 98.7% |
+| any, min-distinct 1 | 8 notes, 1 err | any | 2.6 | 6.0 | 31.3% | 43.7% | 34.7% | 49.0% |
+| any, min-distinct 1 | 12 notes, 1 err | any | 5.1 | 9.5 | 80.7% | 91.7% | 84.0% | 93.3% |
+| top, min-distinct 3 | 8 notes, 0 err | any | 12.8 | 25.9 | 78.0% | 97.0% | 98.0% | 99.7% |
+| top, min-distinct 3 | 8 notes, 0 err | exact | 6.5 | 17.4 | 90.3% | 98.7% | 98.7% | 99.3% |
+| top, min-distinct 3 | 8 notes, 1 err | any | 2.9 | 6.2 | 24.0% | 34.7% | 27.7% | 41.0% |
+| top, min-distinct 3 | 8 notes, 1 err | exact | 1.3 | 2.3 | 48.7% | 67.0% | 50.7% | 69.7% |
+| top, min-distinct 3 | 12 notes, 1 err | any | 9.7 | 22.2 | 89.7% | 95.0% | 93.0% | 96.0% |
+| top, min-distinct 3 | 12 notes, 1 err | exact | 3.9 | 8.9 | 95.0% | 97.3% | 96.7% | 97.3% |
+| melody, min-distinct 3 | 8 notes, 0 err | any | 19.4 | 48.3 | 84.3% | 97.0% | 95.0% | 99.7% |
+| melody, min-distinct 3 | 8 notes, 1 err | any | 3.5 | 8.6 | 27.0% | 39.0% | 29.7% | 42.3% |
+| melody, min-distinct 3 | 12 notes, 1 err | any | 14.7 | 28.3 | 85.3% | 96.7% | 89.0% | 97.3% |
+
+**Takeaways**
+
+- **Error-free queries are essentially solved.** Most strict misses are duplicates: 8-note top-line queries go from 78% to 98% top-1 once identical passages in other scores count. Results should collapse identical passages, and the UI could group them as "also appears in…".
+- **Wrong notes in short queries are the real gap.** With one wrong note in 8, any-key top-1 is only about 25–35% even with duplicate-aware counting. One wrong note destroys most of the query's interval 3-grams, so candidate generation never surfaces the true score. This is the target of the error-tolerant candidate work.
+- **Melody lines are slower than "any line" samples.** p95 for an 8-note error-free query is 26–48 ms, versus 15 ms. Melodic material shares common n-grams, which produces more candidates to verify.
+
 ## 7. Conclusions & Recommended Next Steps
 
 1. **The engine comfortably serves 39k real piano scores (24.4M notes) on a laptop CPU:** sub-13 ms p95 for 8–12 note melodies, ~450–1,100 parallel QPS, and ~1.83 GiB steady-state RAM.
