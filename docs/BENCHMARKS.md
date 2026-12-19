@@ -408,3 +408,58 @@ The initial full run also exposed a benchmark-only duplicate-check panic on
 matched lines shorter than the query. `b53e7e7` fixes it; the full v1 suite and
 both top-line cases were rebuilt and rerun with the fix before recording the
 tables above.
+
+## 9. Final merged build — `pdmx-piano-v2-all`, quiet machine
+
+Branch `rust-rewrite` at the merge of all four workstreams:
+
+- strict piano filter (v2 corpus)
+- binary snapshots
+- error-tolerant short-query retrieval
+- realistic bench
+
+All runs are on a quiet machine with no other agents or builds running: Intel Core Ultra 7 258V, 8 threads, 32 GB RAM, release build. Each run is 500 queries, seed 42, index path, and `qps` is measured with queries run in parallel.
+
+**Corpus and startup**
+
+- Corpus: 16,105 songs, 98,351 lines, 17.2M notes, 0 parse failures.
+- Cold build: 20.4 s, peak 3.3 GB.
+- Snapshot load (`--index-file`): **4.0 s**, 919 MB working set, peak 1.6 GB. The snapshot file is 649 MB.
+
+### Realistic queries: `--source top --min-distinct 3`
+
+| Query | Mode | p50 ms | p95 ms | p99 ms | top-1 | top-10 | top-1~ | top-10~ | QPS |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 6 notes, 0 err | any | 2.8 | 40.2 | 84.8 | 54.0% | 74.8% | 98.2% | 99.4% | 1094 |
+| 6 notes, 0 err | exact | 1.2 | 2.3 | 19.0 | 74.6% | 93.8% | 99.4% | 100.0% | 4004 |
+| 6 notes, 1 err | any | 2.9 | 35.3 | 55.4 | 6.2% | 12.4% | 8.2% | 18.0% | 943 |
+| 6 notes, 1 err | exact | 2.1 | 9.7 | 13.9 | 13.2% | 30.2% | 15.8% | 35.0% | 2312 |
+| 8 notes, 0 err | any | 5.4 | 57.8 | 67.4 | 81.4% | 95.6% | 97.2% | 99.2% | 528 |
+| 8 notes, 0 err | exact | 1.8 | 22.5 | 31.6 | 90.4% | 98.4% | 99.2% | 99.8% | 2166 |
+| 8 notes, 1 err | any | 40.4 | 59.0 | 67.8 | 37.6% | 56.2% | 41.6% | 59.4% | 222 |
+| 8 notes, 1 err | exact | 9.3 | 22.8 | 29.4 | 61.8% | 86.4% | 64.2% | 88.2% | 796 |
+| 12 notes, 0 err | any | 9.2 | 17.6 | 21.7 | 93.6% | 98.4% | 99.2% | 99.6% | 849 |
+| 12 notes, 0 err | exact | 2.7 | 5.8 | 12.1 | 95.6% | 99.0% | 99.2% | 99.2% | 2578 |
+| 12 notes, 1 err | any | 7.2 | 14.6 | 18.9 | 88.0% | 94.4% | 91.2% | 94.8% | 1027 |
+| 12 notes, 1 err | exact | 2.5 | 5.0 | 8.8 | 93.4% | 96.4% | 95.8% | 96.4% | 2929 |
+
+### Harsh queries: `--source any` (every line, including bass and accompaniment)
+
+| Query | Mode | p50 ms | p95 ms | p99 ms | top-1 | top-10 | top-1~ | top-10~ | QPS |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 6 notes, 0 err | any | 2.6 | 110.8 | 125.1 | 44.8% | 70.0% | 95.2% | 98.8% | 488 |
+| 6 notes, 1 err | any | 3.6 | 50.3 | 91.0 | 6.2% | 14.8% | 9.6% | 22.6% | 757 |
+| 8 notes, 0 err | any | 5.4 | 62.3 | 121.0 | 76.4% | 88.6% | 95.2% | 98.8% | 415 |
+| 8 notes, 1 err | any | 36.5 | 60.3 | 69.6 | 31.2% | 50.8% | 34.2% | 55.4% | 247 |
+| 12 notes, 0 err | any | 7.5 | 15.9 | 20.4 | 91.8% | 96.6% | 96.4% | 99.0% | 920 |
+| 12 notes, 1 err | any | 7.0 | 15.1 | 18.5 | 76.2% | 87.2% | 79.4% | 89.0% | 1042 |
+
+### Takeaways
+
+- **Error-free queries of 8+ notes are effectively solved.** At least 97% of the time the right melody comes back first (counting identical passages in other scores, `~`).
+- **Short queries with errors improved, but remain the frontier.** For 8 notes with 1 error in any key, top-1 rose from about 24% to 37.6% on 10k-scale top-line queries. That improvement costs about 40 ms at p50, because the error-tolerant candidate path does more work.
+- **6 notes with 1 error stays hard.** It has too little information to separate one wrong note from a different melody in a 17M-note corpus. The UI should nudge users toward 8 or more notes.
+- **Two-thirds of the strict misses on 6-note queries are duplicates.** Next steps:
+  - collapse identical passages in results, shown as "also appears in N scores"
+  - IDF-weighted (rarity-weighted) re-ranking
+  - an mmap/zero-copy snapshot to cut the 4 s load
