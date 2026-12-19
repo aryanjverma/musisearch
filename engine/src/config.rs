@@ -28,6 +28,11 @@ pub const WINDOW_PAD: usize = 8;
 /// `MIN_ACTIVE_GRAMS` rarer grams are present (avoids scanning huge lists like `[0,0,0]`).
 pub const MAX_GRAM_POSTINGS: usize = 100_000;
 pub const MIN_ACTIVE_GRAMS: usize = 3;
+/// Bounded fuzzy retrieval for short queries; leaves the long-query path unchanged.
+pub const SHORT_QUERY_NOTES: usize = 8;
+pub const SHORT_CANDIDATES: usize = 900;
+pub const SHORT_MAX_LIST: usize = 50_000;
+pub const SHORT_POSTINGS_BUDGET: usize = 400_000;
 
 /// Smith–Waterman substitution scores and affine gaps.
 pub const SUB_EXACT: f32 = 2.0;
