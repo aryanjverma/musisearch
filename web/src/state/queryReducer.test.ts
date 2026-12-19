@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { layoutMeasures } from '../lib/notation'
 import {
   canRedo,
   canUndo,
   editTarget,
+  highlightTarget,
   initialQueryState,
   MAX_QUERY_NOTES,
   pitchedCount,
@@ -240,5 +242,168 @@ describe('queryReducer', () => {
     expect(s.cursor).toBe(2)
     s = queryReducer(s, { type: 'undo' })
     expect(midis(s)).toEqual([50])
+  })
+
+  it('toggles dots on a selected note or rest in normal mode with undo', () => {
+    let s = run([...add(60), { type: 'addRest' }, { type: 'select', index: 0 }])
+    s = queryReducer(s, { type: 'toggleDot' })
+    expect(s.notes[0].dotted).toBe(true)
+    expect(s.dotted).toBe(true)
+    expect(toQueryNotes(s.notes)[0].duration).toBe(1.5)
+    s = queryReducer(s, { type: 'undo' })
+    expect(s.notes[0].dotted).toBe(false)
+    expect(s.dotted).toBe(false)
+    s = queryReducer(s, { type: 'redo' })
+    expect(s.notes[0].dotted).toBe(true)
+    expect(s.dotted).toBe(true)
+
+    // Selected rest can also be dotted and un-dotted.
+    s = queryReducer(s, { type: 'select', index: 1 })
+    expect(s.dotted).toBe(false)
+    s = queryReducer(s, { type: 'toggleDot' })
+    expect(s.notes[1]).toMatchObject({ midi: null, dotted: true })
+    expect(toQueryNotes(s.notes)[1].duration).toBe(1.5)
+    s = queryReducer(s, { type: 'toggleDot' })
+    expect(s.notes[1].dotted).toBe(false)
+  })
+
+  it('toggles dots on the target note in note-input mode and sticks for following notes', () => {
+    let s = run([{ type: 'letter', letter: 0 }]) // enters inputMode, inserts C4 (quarter)
+    expect(s.inputMode).toBe(true)
+    expect(highlightTarget(s)).toBe(0)
+
+    // Dot toggles the just-entered note and sticks for the next note.
+    s = queryReducer(s, { type: 'toggleDot' })
+    expect(s.notes[0].dotted).toBe(true)
+    expect(s.dotted).toBe(true)
+    s = queryReducer(s, { type: 'letter', letter: 1 }) // D4 inherits dot
+    expect(s.notes[1].dotted).toBe(true)
+    expect(highlightTarget(s)).toBe(1)
+
+    // Moving left targets C4, mirrors its dot state, and toggling turns it off for both.
+    s = queryReducer(s, { type: 'moveLeft' })
+    expect(s.cursor).toBe(1)
+    expect(highlightTarget(s)).toBe(0)
+    expect(s.dotted).toBe(true)
+    s = queryReducer(s, { type: 'toggleDot' })
+    expect(s.notes[0].dotted).toBe(false)
+    expect(s.dotted).toBe(false)
+
+    // Undo restores C4's dot and toolbar state.
+    s = queryReducer(s, { type: 'undo' })
+    expect(s.notes[0].dotted).toBe(true)
+    expect(s.dotted).toBe(true)
+
+    // Rest targeted before caret in input mode can also be toggled (inherits dot, then toggleDot removes it).
+    s = run([{ type: 'moveRight' }, { type: 'addRest' }], s)
+    expect(s.notes[2]).toMatchObject({ midi: null, dotted: true })
+    s = queryReducer(s, { type: 'toggleDot' })
+    expect(s.notes[2]).toMatchObject({ midi: null, dotted: false })
+  })
+
+  it('only toggles input dot state when nothing is selected or targeted', () => {
+    // Empty staff in note-input mode.
+    let s = run([{ type: 'setInputMode', on: true }, { type: 'toggleDot' }])
+    expect(highlightTarget(s)).toBeNull()
+    expect(s.dotted).toBe(true)
+    expect(canUndo(s)).toBe(false)
+
+    // Caret at 0 in note-input mode (before any note).
+    s = run([{ type: 'letter', letter: 0 }, { type: 'moveLeft' }])
+    const pastBefore = s.past.length
+    s = queryReducer(s, { type: 'toggleDot' })
+    expect(s.cursor).toBe(0)
+    expect(highlightTarget(s)).toBeNull()
+    expect(s.notes[0].dotted).toBe(false)
+    expect(s.dotted).toBe(true)
+    expect(s.past.length).toBe(pastBefore)
+
+    // Normal mode with no selection does not alter the note before the caret.
+    s = run(add(60))
+    const normalPast = s.past.length
+    s = queryReducer(s, { type: 'toggleDot' })
+    expect(s.inputMode).toBe(false)
+    expect(s.selected).toBeNull()
+    expect(s.notes[0].dotted).toBe(false)
+    expect(s.dotted).toBe(true)
+    expect(s.past.length).toBe(normalPast)
+  })
+
+  it('changes duration on a selected note in normal mode, and only next note in note-input mode', () => {
+    let s = run([...add(60, 62), { type: 'select', index: 0 }, { type: 'setDuration', value: 'half' }])
+    expect(s.notes[0].value).toBe('half')
+    expect(s.value).toBe('half')
+    s = queryReducer(s, { type: 'undo' })
+    expect(s.notes[0].value).toBe('quarter')
+    expect(s.value).toBe('quarter')
+
+    // In note-input mode after entering a note (selected === null), setDuration only changes the next note.
+    s = run([{ type: 'letter', letter: 0 }, { type: 'setDuration', value: 'eighth' }])
+    expect(s.notes[0].value).toBe('quarter')
+    expect(s.value).toBe('eighth')
+    s = queryReducer(s, { type: 'letter', letter: 1 })
+    expect(s.notes[1].value).toBe('eighth')
+  })
+
+  it('highlightTarget matches editTarget in note-input mode and mirrors toolbar on caret moves', () => {
+    let s = run([
+      { type: 'setDuration', value: 'half' },
+      { type: 'letter', letter: 0 },
+      { type: 'setDuration', value: 'eighth' },
+      { type: 'toggleDot' },
+      { type: 'letter', letter: 1 },
+    ])
+    // In input mode, highlightTarget always equals editTarget.
+    expect(highlightTarget(s)).toBe(editTarget(s))
+    expect(highlightTarget(s)).toBe(1)
+    expect(s.value).toBe('eighth')
+    expect(s.dotted).toBe(true)
+
+    // Dot toggles the highlighted target (C4) and carries forward to the next note (D4).
+    expect(s.notes[0]).toMatchObject({ value: 'half', dotted: true })
+    expect(s.notes[1]).toMatchObject({ value: 'eighth', dotted: true })
+
+    s = queryReducer(s, { type: 'moveLeft' })
+    expect(highlightTarget(s)).toBe(editTarget(s))
+    expect(highlightTarget(s)).toBe(0)
+    expect(s.value).toBe('half')
+    expect(s.dotted).toBe(true)
+
+    s = queryReducer(s, { type: 'moveLeft' })
+    expect(highlightTarget(s)).toBe(editTarget(s))
+    expect(highlightTarget(s)).toBeNull()
+
+    s = queryReducer(s, { type: 'setCursor', index: 2 })
+    expect(highlightTarget(s)).toBe(editTarget(s))
+    expect(highlightTarget(s)).toBe(1)
+    expect(s.value).toBe('eighth')
+
+    // Leaving input mode stops highlighting the note before the caret when nothing is selected.
+    s = queryReducer(s, { type: 'escape' })
+    expect(s.inputMode).toBe(false)
+    expect(s.selected).toBeNull()
+    expect(highlightTarget(s)).toBeNull()
+
+    // Re-entering input mode highlights editTarget again and syncs toolbar.
+    s = queryReducer(s, { type: 'setDuration', value: 'whole' })
+    s = queryReducer(s, { type: 'toggleInputMode' })
+    expect(highlightTarget(s)).toBe(editTarget(s))
+    expect(highlightTarget(s)).toBe(1)
+    expect(s.value).toBe('eighth')
+  })
+
+  it('re-layouts bar lines and ties when toggling a dot', () => {
+    const fourFour = { beats: 4, beatType: 4 }
+    let s = run([{ type: 'setDuration', value: 'half' }, ...add(60), { type: 'setDuration', value: 'half' }, ...add(62)])
+    let ms = layoutMeasures(toQueryNotes(s.notes).map((n) => ({ midi: n.midi, quarters: n.duration })), fourFour, 0)
+    expect(ms).toHaveLength(1)
+    expect(ms[0].complete).toBe(true)
+
+    // Dot the first half note (2 -> 3 quarters): the second half note now ties across the bar line.
+    s = run([{ type: 'select', index: 0 }, { type: 'toggleDot' }], s)
+    ms = layoutMeasures(toQueryNotes(s.notes).map((n) => ({ midi: n.midi, quarters: n.duration })), fourFour, 0)
+    expect(ms).toHaveLength(2)
+    expect(ms[0].pieces[1].tieStart).toBe(true)
+    expect(ms[1].pieces[0].tieStop).toBe(true)
   })
 })
