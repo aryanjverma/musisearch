@@ -10,10 +10,10 @@
 use musisearch_engine::api::types;
 use musisearch_engine::ingest::pdmx::{PdmxImportOptions, import_pdmx};
 use musisearch_engine::search::{Filters, QueryNote};
-use musisearch_engine::{Catalog, Mode, SearchOptions, SearchRequest, search};
+use musisearch_engine::{Catalog, CatalogLoadOptions, Mode, SearchOptions, SearchRequest, search};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: musisearch [--corpus DIR] <index | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N]>";
+const USAGE: &str = "usage: musisearch [--corpus DIR] [--index-file FILE] <index | build-index --out FILE | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N]>";
 
 /// Tiny deterministic PRNG (xorshift64*), so benchmarks are reproducible without extra deps.
 struct Rng(u64);
@@ -266,6 +266,23 @@ fn parse_notes(s: &str) -> anyhow::Result<Vec<QueryNote>> {
         .collect()
 }
 
+fn run_build_index(corpus: &std::path::Path, args: &[String]) -> anyhow::Result<()> {
+    let mut out: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--out" => out = it.next().map(PathBuf::from),
+            other => anyhow::bail!("unknown argument '{other}'\n{USAGE}"),
+        }
+    }
+    let out = out.ok_or_else(|| anyhow::anyhow!("build-index needs --out FILE"))?;
+    let (cat, stats) = Catalog::build_and_save(corpus, &out)?;
+    print_index_stats(&cat, &stats);
+    let size = std::fs::metadata(&out)?.len();
+    println!("snapshot: {} ({} bytes)", out.display(), size);
+    Ok(())
+}
+
 fn run_import_pdmx(args: &[String]) -> anyhow::Result<()> {
     let mut csv: Option<PathBuf> = None;
     let mut mxl_root: Option<PathBuf> = None;
@@ -374,9 +391,15 @@ fn main() -> anyhow::Result<()> {
     let mut corpus = std::env::var_os("MUSISEARCH_CORPUS")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("../corpus"));
+    let mut index_file: Option<PathBuf> = None;
     if let Some(i) = args.iter().position(|a| a == "--corpus") {
         anyhow::ensure!(i + 1 < args.len(), "--corpus needs a value");
         corpus = PathBuf::from(args.remove(i + 1));
+        args.remove(i);
+    }
+    if let Some(i) = args.iter().position(|a| a == "--index-file") {
+        anyhow::ensure!(i + 1 < args.len(), "--index-file needs a value");
+        index_file = Some(PathBuf::from(args.remove(i + 1)));
         args.remove(i);
     }
     let Some(cmd) = args.first().cloned() else {
@@ -386,7 +409,21 @@ fn main() -> anyhow::Result<()> {
     if cmd == "import-pdmx" {
         return run_import_pdmx(&args[1..]);
     }
-    let (cat, load_stats) = Catalog::build_with_stats(&corpus)?;
+    if cmd == "build-index" {
+        return run_build_index(&corpus, &args[1..]);
+    }
+    let (cat, load_stats) = if index_file.is_some() {
+        let (cat, _, stats) = Catalog::load_or_build_with_stats(
+            &corpus,
+            &CatalogLoadOptions {
+                index_file,
+                rebuild: false,
+            },
+        )?;
+        (cat, stats)
+    } else {
+        Catalog::build_with_stats(&corpus)?
+    };
     match cmd.as_str() {
         "index" => {
             print_index_stats(&cat, &load_stats);

@@ -1,9 +1,9 @@
 //! musisearch HTTP server.
 //!
-//! Usage: musisearch-server [--corpus DIR] [--port 8080] [--host 127.0.0.1]
+//! Usage: musisearch-server [--corpus DIR] [--index-file FILE] [--rebuild-index] [--port 8080] [--host 127.0.0.1]
 //! The corpus defaults to $MUSISEARCH_CORPUS, then `../corpus` relative to the cwd.
 
-use musisearch_engine::{Catalog, api};
+use musisearch_engine::{Catalog, CatalogLoadOptions, api};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -16,12 +16,16 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let mut corpus: Option<PathBuf> = None;
+    let mut index_file: Option<PathBuf> = None;
+    let mut rebuild_index = false;
     let mut port: u16 = 8080;
     let mut host = String::from("127.0.0.1");
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--corpus" => corpus = args.next().map(PathBuf::from),
+            "--index-file" => index_file = args.next().map(PathBuf::from),
+            "--rebuild-index" => rebuild_index = true,
             "--port" => {
                 port = args
                     .next()
@@ -35,7 +39,7 @@ async fn main() -> anyhow::Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "musisearch-server [--corpus DIR] [--port 8080] [--host 127.0.0.1]\n  env MUSISEARCH_CORPUS overrides the default corpus dir (../corpus)"
+                    "musisearch-server [--corpus DIR] [--index-file FILE] [--rebuild-index] [--port 8080] [--host 127.0.0.1]\n  env MUSISEARCH_CORPUS overrides the default corpus dir (../corpus)"
                 );
                 return Ok(());
             }
@@ -46,9 +50,20 @@ async fn main() -> anyhow::Result<()> {
         .or_else(|| std::env::var_os("MUSISEARCH_CORPUS").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("../corpus"));
 
-    tracing::info!("indexing corpus at {}", corpus.display());
+    tracing::info!("loading catalog from {}", corpus.display());
     let dir = corpus.clone();
-    let cat = tokio::task::spawn_blocking(move || Catalog::build(&dir)).await??;
+    let idx = index_file.clone();
+    let cat = tokio::task::spawn_blocking(move || {
+        Catalog::load_or_build(
+            &dir,
+            &CatalogLoadOptions {
+                index_file: idx,
+                rebuild: rebuild_index,
+            },
+        )
+    })
+    .await??
+    .0;
     tracing::info!(
         "indexed {} songs, {} lines, {} notes in {} ms",
         cat.songs.len(),

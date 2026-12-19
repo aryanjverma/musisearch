@@ -62,7 +62,14 @@ musisearch/
 cd engine
 cargo run --release --bin musisearch-server -- --corpus ../corpus --port 8080
 ```
-The full corpus is indexed in memory at startup. Check `http://localhost:8080/api/health`.
+The corpus is parsed and indexed at startup unless a snapshot is provided. For large corpora, build a snapshot once and pass `--index-file` for sub-second restarts:
+
+```sh
+cargo run --release --bin musisearch -- --corpus /path/to/corpus build-index --out /path/to/index.msidx
+cargo run --release --bin musisearch-server -- --corpus /path/to/corpus --index-file /path/to/index.msidx --port 8080
+```
+
+Check `http://localhost:8080/api/health` (`buildMs` reflects load or build time).
 
 ### Web app
 ```sh

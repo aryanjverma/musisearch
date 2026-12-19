@@ -8,8 +8,13 @@ pub mod features;
 pub mod index;
 pub mod ingest;
 pub mod model;
+pub mod persist;
 pub mod search;
 pub mod themes;
 
 pub use catalog::Catalog;
+pub use persist::{
+    BuildParams, CatalogLoadOptions, CatalogLoadSource, CorpusFingerprint, SnapshotError,
+    SnapshotStore, read_snapshot, write_snapshot,
+};
 pub use search::{Mode, SearchOptions, SearchRequest, search};
