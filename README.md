@@ -1,86 +1,157 @@
-# 🎵musisearch
+# 🎵 musisearch
 
-musisearch is an engine that takes notes or MIDI files and searches for songs with similar melodies. It features a React-based frontend and a Python backend powered by FastAPI. 
-**NOTE:** This project is still on-going and I'm still working on some features, like advanced melody recognition features and an accesible database of MIDI files.
+**Search piano sheet music by melody, quickly and accurately.**
 
-## ⚙️Features
-### Planned Features:
-- Upload a MIDI file or enter notes to search for matching songs.
-- See results with accuracy scores and listen to matches using an interactive MIDI player.
-- Modern UI built with React and Vite.
-- Extensible backend for melody analysis and comparison.
-- A large database of MIDI files to search through.
-### Implemented:
-- Input tab to upload MIDI files.
-- Results tab to view matches with accuracy scores, as well as an MIDI player to listen to the matches.
-- Most of UI built.
-- Python modules to convert MIDI files to arrays of pitches and rhythms.
-### Yet to implement:
-- Other means of input, including musical notes and humming.
-- Database of MIDI files with a diverse song catalog.
-- An algorithm to determine the similiarity of two melodies.
-- A searching algorithm to find melodies within the songs.
-- An API to connect the frontend and backend.
-## 📂Project Structure
+Play or type a melody: a single line of notes with whatever rhythm you remember. musisearch finds the piano pieces that contain it and shows you the exact bars of sheet music where it appears.
+
+> **Status:** early development. The engine, API and web app work end to end on a small seed corpus. Building a large public-domain catalog is the next milestone.
+
+## ⚙️ How it works
+
+### 1. Input: a monophonic melody
+Enter notes on the on-screen piano or with your computer keyboard. Each note has a pitch and a duration (whole through sixteenth, dotted, and rests). A query is a single moving line with no simultaneous notes, and needs at least 4 notes.
+
+### 2. Two search modes
+| Mode | What it matches |
+|---|---|
+| **Exact key** | The same key you entered, in any octave. You play it in C and it must be in C, but an octave higher or lower is fine. |
+| **Any key** | The same melody shape at any transposition. Results report how far the score is shifted from your input (e.g. *+3 semitones*). |
+
+Any-key search doesn't loop over all 12 transpositions. It compares **intervals** (the semitone steps between consecutive notes), which don't change when a melody is moved up or down. Every key is covered in one lookup, and the transposition is recovered from the alignment afterwards.
+
+### 3. Rhythm-aware, tempo-independent
+Rhythm is encoded as **ratios between successive note lengths**. Quarter-quarter-half therefore matches eighth-eighth-quarter, but not half-quarter-quarter. Rhythm feeds into ranking rather than acting as a hard filter, so a slightly wrong rhythm still finds the piece.
+
+### 4. Piano scores → searchable lines
+Piano music is polyphonic, but queries aren't. Each score is split into monophonic lines, and **every** line is indexed so a melody in the left hand or an inner voice is still found:
+- the top line (skyline) of each staff
+- the bass line of each staff
+- each notated voice
+
+Matches on the main melody line get a small ranking boost.
+
+### 5. Themes as notable moments
+musisearch detects each piece's **themes**: melodic passages that repeat. They are shown on each song as its notable moments. A match that lands inside a theme ranks higher, since that is usually the part of a piece people remember.
+
+### 6. Fast, fault-tolerant search, in parallel
+1. **Index:** every line is broken into overlapping n-grams. One inverted index holds interval n-grams (for any key) and another holds key-specific n-grams, made of the first note's pitch class plus intervals (for exact key, any octave).
+2. **Candidates:** the query's n-grams vote for (line, offset) pairs. Nearby offsets also count, so an extra or missing note doesn't break the match.
+3. **Verify:** candidates are aligned to the query with **Smith–Waterman** local alignment, which tolerates wrong notes (with partial credit for near misses), insertions and deletions.
+4. **Rank:** pitch similarity, rhythm similarity, theme overlap and the top-line boost are combined into a single 0–1 score.
+
+Parsing, indexing and verification all run in parallel across CPU cores with [rayon](https://github.com/rayon-rs/rayon).
+
+### 7. Filters
+Narrow results by **tempo**, **key signature**, **time signature** and **genre**.
+
+## 📂 Project structure
 ```
 musisearch/
-├── backend/                # FastAPI backend
-│   ├── app/
-│   │   ├── api/            # API routes
-│   │   ├── modules/        # Melody analysis modules
-│   │   └── main.py         # FastAPI app entrypoint
-│   └── requirements.txt    # Python dependencies
-├── musisearch-app/         # React frontend
-│   ├── public/             # Static assets (MIDI files, icons)
-│   ├── src/                # React source code
-│   ├── package.json        # Frontend dependencies
-│   └── vite.config.js      # Vite config
-├── *.mid                   # Example MIDI files
-├── README.md               # Project documentation
+├── engine/        # Rust: parsing, indexing, theme detection, search, HTTP API, CLI
+├── web/           # React + TypeScript (Vite): melody entry, filters, results with rendered sheet music
+├── corpus/        # Searchable scores (MusicXML / MIDI) + <name>.meta.json metadata sidecars
+└── docs/DESIGN.md # Full design: data model, algorithms, parameters, API contract
 ```
 
-## 🖼️Current Demonstration
-<img width="1127" height="889" alt="musisearch-picture-demo" src="https://github.com/user-attachments/assets/a9fc06ca-e8a6-4fd8-a733-50fd7e6f2e73"></img>
-### Usage:
-- On the homepage, upload a MIDI file or select other input modes (notes/audio).
-- Submit your melody to see matching songs and their accuracy.
-- Click play to listen to the matching segment.
+## 🚀 Getting started
 
-## ➡️How to Download
+**Requirements:** [Rust](https://rustup.rs) (stable) and [Node.js](https://nodejs.org) 20+.
 
-### 🔌Backend (not working right now)
+### Engine (API server)
+```sh
+cd engine
+cargo run --release --bin musisearch-server -- --corpus ../corpus --port 8080
+```
+The full corpus is indexed in memory at startup. Check `http://localhost:8080/api/health`.
 
-1. Install Python dependencies:
-   ```sh
-   cd backend
-   pip install -r requirements.txt
-   ```
-2. Run the FastAPI server:
-   ```sh
-   uvicorn app.main:app --reload
-   ```
+### Web app
+```sh
+cd web
+npm install
+npm run dev
+```
+Open [http://localhost:5173](http://localhost:5173). To work on the UI without the engine running, run `npm run dev:mock`.
 
-### 🎨Frontend
+### CLI
+```sh
+cd engine
+cargo run --release --bin musisearch -- songs
+cargo run --release --bin musisearch -- themes <song-id>
+# notes are midi:duration (in quarter notes); r = rest
+cargo run --release --bin musisearch -- search --mode any --notes "60:1,60:1,67:1,67:1,69:1,69:1,67:2"
+# benchmark: samples real passages from the corpus (random key, optional wrong notes) and reports
+# latency percentiles, top-1/top-10 recall and parallel throughput for each mode and search path
+cargo run --release --bin musisearch -- --corpus ../corpus bench --queries 500 --len 8 --errors 1
+```
 
-1. Install Node.js dependencies:
-   ```sh
-   cd musisearch-app
-   npm install
-   ```
-2. Start the development server:
-   ```sh
-   npm run dev
-   ```
-3. Open [http://localhost:5173](http://localhost:5173) in your browser.
+### Tests
+```sh
+cd engine && cargo test
+cd web && npx vitest run
+```
 
-## 💻Technologies
+## 🎼 Adding music
+Put `.musicxml`, `.xml`, `.mxl` or `.mid` files in `corpus/`, and optionally add a sidecar with metadata:
+```json
+// corpus/joplin-the-entertainer.meta.json
+{ "title": "The Entertainer", "composer": "Scott Joplin", "genres": ["ragtime"] }
+```
+Key signature, time signature and tempo are read from the score itself. MusicXML is preferred because it carries full notation, so results can render the actual sheet music. MIDI-only pieces are shown as a piano roll.
 
-- **Frontend:** React, Vite, html-midi-player
-- **Backend:** FastAPI, pretty_midi, numpy
+Good public-domain sources: [PDMX](https://zenodo.org/records/15571083) (MuseScore public-domain scores), [OpenScore](https://github.com/OpenScore) and [Mutopia](https://www.mutopiaproject.org). Check the license of each file you add.
+
+### Using PDMX
+Download `PDMX.csv` (~215 MiB) and `mxl.tar.gz` (~1.8 GiB) from [PDMX on Zenodo](https://zenodo.org/records/15571083) into a folder outside the repository (e.g. `pdmx/`), extract `mxl.tar.gz`, and run the built-in importer to keep only deduplicated, no-license-conflict, 1–2 track solo piano scores:
+
+```sh
+tar -xzf pdmx/mxl.tar.gz -C pdmx
+cd engine
+cargo run --release --bin musisearch -- import-pdmx \
+  --csv ../pdmx/PDMX.csv \
+  --mxl-root ../pdmx/mxl \
+  --out ../pdmx-piano-all
+cargo run --release --bin musisearch-server -- --corpus ../pdmx-piano-all --port 8080
+```
+
+Pass `--limit 1000` (or `10000`) to build a smaller subset. The importer hard-links `.mxl` files when on the same filesystem (falling back to copying) and writes `<stem>.meta.json` sidecars with `title`, `composer`, and lowercase `genres`. Corpus loading walks subdirectories recursively and derives unique, stable song IDs from relative paths when stems collide.
+
+See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for scale benchmarks at 1k, 10k, and 39,063 songs (24.4M notes).
+
+> **Attribution:** PDMX — *PDMX: A Large-Scale Public Domain MusicXML Dataset for Symbolic Music Processing*, Phillip Long, Zachary Novack, Julian McAuley, and Taylor Berg-Kirkpatrick (2025), [DOI: 10.5281/zenodo.15571083](https://doi.org/10.5281/zenodo.15571083), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## 🔌 API
+| Endpoint | Description |
+|---|---|
+| `GET /api/health` | Status and index stats |
+| `GET /api/songs?q=&genre=` | List or search songs by title/composer |
+| `GET /api/songs/:id` | Song details, including its lines and detected themes |
+| `GET /api/songs/:id/file` | Original MusicXML/MIDI file |
+| `GET /api/songs/:id/lines/:lineId/notes` | Notes of one line (optionally a measure range) |
+| `GET /api/facets` | Available genres, keys, time signatures and tempo range |
+| `POST /api/search` | Melody search |
+
+Example request:
+```json
+POST /api/search
+{
+  "notes": [{"midi": 60, "duration": 1}, {"midi": 60, "duration": 1},
+            {"midi": 67, "duration": 1}, {"midi": 67, "duration": 1}],
+  "mode": "any",
+  "filters": {"genres": ["children"]},
+  "limit": 20
+}
+```
+Each result includes the song, the matched line, the measure span, a score with breakdown, the transposition, any theme it falls in, and the matched notes. See [`docs/DESIGN.md`](docs/DESIGN.md) for the full contract.
+
+## 🗺️ Roadmap
+- Large public-domain piano catalog (PDMX piano subset) with a persisted index
+- MIDI file upload and humming/singing input (pitch tracking) as query methods
+- Genre metadata enrichment
+- Partitioning the index by key/time signature/tempo for very large catalogs
+
+## 💻 Technologies
+- **Engine:** Rust, rayon, axum, tokio, midly, quick-xml
+- **Web:** React, TypeScript, Vite, OpenSheetMusicDisplay, Tone.js
 
 ## 📜 License
-
-MIT License
-### Note: ChatGPT was used to create parts of the README 
----
-
+MIT

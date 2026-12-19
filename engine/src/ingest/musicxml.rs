@@ -1,0 +1,675 @@
+//! Streaming MusicXML (score-partwise) parser built on quick-xml.
+
+use super::{IngestError, ParsedScore, PartInfo, RawNote};
+use crate::model::{Format, KeyMode, KeySig, TimeSig};
+use quick_xml::events::{BytesStart, Event};
+use rustc_hash::FxHashMap;
+use std::borrow::Cow;
+
+#[derive(Default)]
+struct NoteBuilder {
+    chord: bool,
+    grace: bool,
+    cue: bool,
+    rest: bool,
+    step: Option<char>,
+    alter: f64,
+    octave: Option<i32>,
+    duration: f64,
+    tie_start: bool,
+    tie_stop: bool,
+    voice: Option<String>,
+    staff: Option<u8>,
+}
+
+#[derive(Default)]
+struct PartState {
+    index: u16,
+    divisions: f64,
+    cursor: f64,
+    measure_start: f64,
+    next_measure_start: f64,
+    measure_max: f64,
+    ordinal: u32,
+    last_onset: f64,
+    /// (pitch, staff, voice) -> index into notes for an open tie.
+    open_ties: FxHashMap<(u8, u8, String), usize>,
+}
+
+impl PartState {
+    fn advance(&mut self, q: f64) {
+        self.cursor += q;
+        if self.cursor < self.measure_start {
+            self.cursor = self.measure_start;
+        }
+        if self.cursor > self.measure_max {
+            self.measure_max = self.cursor;
+        }
+    }
+}
+
+#[derive(Default)]
+struct Parser {
+    score: Option<ParsedScore>,
+    stack: Vec<String>,
+    text: String,
+    part_names: FxHashMap<String, String>,
+    cur_score_part: Option<String>,
+    creator_is_composer: bool,
+    work_title: Option<String>,
+    movement_title: Option<String>,
+    part: Option<PartState>,
+    note: Option<NoteBuilder>,
+    // pending attributes
+    key_fifths: Option<i8>,
+    key_mode: Option<KeyMode>,
+    time_beats: Option<u32>,
+    time_beat_type: Option<u32>,
+    time_seen: bool,
+    // metronome
+    beat_unit: Option<String>,
+    beat_unit_dots: u32,
+    per_minute: Option<f32>,
+    metronome_tempo: Option<f32>,
+    sound_tempo: Option<f32>,
+    // inside a <backup>/<forward> waiting for its duration
+    move_duration: Option<f64>,
+}
+
+fn decode(bytes: &[u8]) -> Cow<'_, str> {
+    if bytes.len() >= 2 && (bytes[..2] == [0xFF, 0xFE] || bytes[..2] == [0xFE, 0xFF]) {
+        let le = bytes[0] == 0xFF;
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| {
+                if le {
+                    u16::from_le_bytes([c[0], c[1]])
+                } else {
+                    u16::from_be_bytes([c[0], c[1]])
+                }
+            })
+            .collect();
+        let s = String::from_utf16_lossy(&units);
+        // quick-xml would reject a UTF-16 encoding declaration on a str input; drop it.
+        return Cow::Owned(s.replacen("encoding=\"UTF-16\"", "", 1).replacen(
+            "encoding='UTF-16'",
+            "",
+            1,
+        ));
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(bytes)
+}
+
+fn attr(e: &BytesStart<'_>, name: &str) -> Option<String> {
+    e.attributes()
+        .flatten()
+        .find(|a| a.key.local_name().as_ref() == name)
+        .map(|a| a.value.into_owned())
+}
+
+fn step_semitone(step: char) -> Option<i32> {
+    Some(match step.to_ascii_uppercase() {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    })
+}
+
+fn beat_unit_quarters(unit: &str) -> Option<f64> {
+    Some(match unit {
+        "long" => 16.0,
+        "breve" => 8.0,
+        "whole" => 4.0,
+        "half" => 2.0,
+        "quarter" => 1.0,
+        "eighth" => 0.5,
+        "16th" => 0.25,
+        "32nd" => 0.125,
+        _ => return None,
+    })
+}
+
+/// Parse a MusicXML (partwise) document.
+pub fn parse_musicxml(bytes: &[u8]) -> Result<ParsedScore, IngestError> {
+    let src = decode(bytes);
+    let mut reader = quick_xml::Reader::from_str(&src);
+    let mut p = Parser::default();
+    loop {
+        let ev = reader
+            .read_event()
+            .map_err(|e| IngestError::Xml(format!("at {}: {e}", reader.buffer_position())))?;
+        match ev {
+            Event::Start(e) => {
+                let name = e.local_name().as_ref().to_string();
+                p.start(&name, &e)?;
+                p.stack.push(name);
+                p.text.clear();
+            }
+            Event::Empty(e) => {
+                let name = e.local_name().as_ref().to_string();
+                p.start(&name, &e)?;
+                p.stack.push(name.clone());
+                p.text.clear();
+                p.end(&name);
+                p.stack.pop();
+            }
+            Event::End(_) => {
+                if let Some(name) = p.stack.last().cloned() {
+                    p.end(&name);
+                }
+                p.stack.pop();
+            }
+            Event::Text(t) => p.text.push_str(&t),
+            Event::CData(t) => p.text.push_str(&t),
+            Event::GeneralRef(r) => {
+                if let Ok(Some(c)) = r.resolve_char_ref() {
+                    p.text.push(c);
+                } else {
+                    p.text.push_str(match &*r {
+                        "amp" => "&",
+                        "lt" => "<",
+                        "gt" => ">",
+                        "quot" => "\"",
+                        "apos" => "'",
+                        _ => "",
+                    });
+                }
+            }
+            Event::Eof => {
+                if !p.stack.is_empty() {
+                    return Err(IngestError::Xml("truncated document".into()));
+                }
+                break;
+            }
+            _ => {}
+        }
+    }
+    let mut score = p
+        .score
+        .take()
+        .ok_or_else(|| IngestError::Xml("no <score-partwise> root".into()))?;
+    score.tempo = p.sound_tempo.or(p.metronome_tempo);
+    score.title = p.work_title.or(p.movement_title);
+    if score.measure_labels.len() < score.measure_count as usize {
+        for i in score.measure_labels.len()..score.measure_count as usize {
+            score.measure_labels.push((i + 1).to_string());
+        }
+    }
+    score
+        .notes
+        .sort_by(|a, b| a.onset.total_cmp(&b.onset).then(a.pitch.cmp(&b.pitch)));
+    Ok(score)
+}
+
+impl Parser {
+    fn parent(&self) -> Option<&str> {
+        // On end(), the element itself is the stack top.
+        self.stack
+            .len()
+            .checked_sub(2)
+            .map(|i| self.stack[i].as_str())
+    }
+
+    fn start(&mut self, name: &str, e: &BytesStart<'_>) -> Result<(), IngestError> {
+        match name {
+            "score-partwise" => {
+                self.score = Some(ParsedScore {
+                    format: Format::Musicxml,
+                    title: None,
+                    composer: None,
+                    parts: vec![],
+                    notes: vec![],
+                    key: None,
+                    time_sig: None,
+                    tempo: None,
+                    measure_count: 0,
+                    measure_labels: vec![],
+                });
+            }
+            "score-timewise" => {
+                return Err(IngestError::Unsupported("score-timewise MusicXML".into()));
+            }
+            "score-part" => self.cur_score_part = attr(e, "id"),
+            "creator" => self.creator_is_composer = attr(e, "type").as_deref() == Some("composer"),
+            "part" => {
+                let Some(score) = self.score.as_mut() else {
+                    return Ok(());
+                };
+                let id = attr(e, "id").unwrap_or_default();
+                let name = self
+                    .part_names
+                    .get(&id)
+                    .cloned()
+                    .or(Some(id))
+                    .filter(|s| !s.is_empty());
+                let index = score.parts.len() as u16;
+                score.parts.push(PartInfo { name, track: None });
+                self.part = Some(PartState {
+                    index,
+                    divisions: 1.0,
+                    ..Default::default()
+                });
+            }
+            "measure" => {
+                if let Some(ps) = self.part.as_mut() {
+                    ps.ordinal += 1;
+                    ps.measure_start = ps.next_measure_start;
+                    ps.cursor = ps.measure_start;
+                    ps.measure_max = ps.measure_start;
+                    ps.last_onset = ps.cursor;
+                    if ps.index == 0
+                        && let Some(score) = self.score.as_mut()
+                    {
+                        let label = attr(e, "number").unwrap_or_else(|| ps.ordinal.to_string());
+                        score.measure_labels.push(label);
+                    }
+                }
+            }
+            "note" => {
+                self.note = Some(NoteBuilder {
+                    duration: 0.0,
+                    ..Default::default()
+                })
+            }
+            "chord" | "grace" | "cue" | "rest" => {
+                if let Some(n) = self.note.as_mut() {
+                    match name {
+                        "chord" => n.chord = true,
+                        "grace" => n.grace = true,
+                        "cue" => n.cue = true,
+                        _ => n.rest = true,
+                    }
+                }
+            }
+            "tie" => {
+                if let Some(n) = self.note.as_mut() {
+                    match attr(e, "type").as_deref() {
+                        Some("start") => n.tie_start = true,
+                        Some("stop") => n.tie_stop = true,
+                        _ => {}
+                    }
+                }
+            }
+            "backup" | "forward" => self.move_duration = None,
+            "key" => {
+                self.key_fifths = None;
+                self.key_mode = None;
+            }
+            "time" => {
+                self.time_beats = None;
+                self.time_beat_type = None;
+            }
+            "metronome" => {
+                self.beat_unit = None;
+                self.beat_unit_dots = 0;
+                self.per_minute = None;
+            }
+            "beat-unit-dot" => self.beat_unit_dots += 1,
+            "sound" => {
+                if self.sound_tempo.is_none()
+                    && let Some(t) = attr(e, "tempo").and_then(|t| t.trim().parse::<f32>().ok())
+                    && t > 0.0
+                {
+                    self.sound_tempo = Some(t);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, name: &str) {
+        let text = std::mem::take(&mut self.text);
+        let t = text.trim();
+        let parent = self.parent().map(str::to_string);
+        let parent = parent.as_deref();
+        match name {
+            "work-title" if !t.is_empty() => self.work_title = Some(t.to_string()),
+            "movement-title" if !t.is_empty() => self.movement_title = Some(t.to_string()),
+            "creator" => {
+                if self.creator_is_composer
+                    && !t.is_empty()
+                    && let Some(s) = self.score.as_mut()
+                    && s.composer.is_none()
+                {
+                    s.composer = Some(t.to_string());
+                }
+                self.creator_is_composer = false;
+            }
+            "part-name" => {
+                if let Some(id) = self.cur_score_part.clone()
+                    && !t.is_empty()
+                {
+                    self.part_names.insert(id, t.to_string());
+                }
+            }
+            "divisions" => {
+                if let (Some(ps), Ok(d)) = (self.part.as_mut(), t.parse::<f64>())
+                    && d > 0.0
+                {
+                    ps.divisions = d;
+                }
+            }
+            "fifths" => self.key_fifths = t.parse::<i8>().ok(),
+            "mode" if parent == Some("key") => {
+                self.key_mode = match t {
+                    "major" => Some(KeyMode::Major),
+                    "minor" => Some(KeyMode::Minor),
+                    _ => None,
+                }
+            }
+            "key" => {
+                if let (Some(s), Some(f)) = (self.score.as_mut(), self.key_fifths)
+                    && s.key.is_none()
+                {
+                    s.key = Some(KeySig {
+                        fifths: f,
+                        mode: self.key_mode,
+                    });
+                }
+            }
+            "beats" if parent == Some("time") => {
+                // "3+2" style composite meters are summed.
+                let sum: Option<u32> = t.split('+').map(|x| x.trim().parse::<u32>().ok()).sum();
+                self.time_beats = sum;
+            }
+            "beat-type" if parent == Some("time") => self.time_beat_type = t.parse().ok(),
+            "time" => {
+                if !self.time_seen
+                    && let (Some(s), Some(b), Some(bt)) =
+                        (self.score.as_mut(), self.time_beats, self.time_beat_type)
+                {
+                    s.time_sig = Some(TimeSig {
+                        beats: b,
+                        beat_type: bt,
+                    });
+                    self.time_seen = true;
+                }
+            }
+            "beat-unit" => self.beat_unit = Some(t.to_string()),
+            "per-minute" => self.per_minute = t.parse().ok(),
+            "metronome" => {
+                if self.metronome_tempo.is_none()
+                    && let (Some(u), Some(pm)) = (self.beat_unit.as_deref(), self.per_minute)
+                    && let Some(mut q) = beat_unit_quarters(u)
+                {
+                    let mut add = q / 2.0;
+                    for _ in 0..self.beat_unit_dots {
+                        q += add;
+                        add /= 2.0;
+                    }
+                    if pm > 0.0 {
+                        self.metronome_tempo = Some(pm * q as f32);
+                    }
+                }
+            }
+            "duration" => {
+                let d = t.parse::<f64>().unwrap_or(0.0).max(0.0);
+                match parent {
+                    Some("note") => {
+                        if let Some(n) = self.note.as_mut() {
+                            n.duration = d;
+                        }
+                    }
+                    Some("backup") | Some("forward") => self.move_duration = Some(d),
+                    _ => {}
+                }
+            }
+            "backup" | "forward" => {
+                if let (Some(ps), Some(d)) = (self.part.as_mut(), self.move_duration.take()) {
+                    let q = d / ps.divisions;
+                    ps.advance(if name == "backup" { -q } else { q });
+                }
+            }
+            "step" if parent == Some("pitch") => {
+                if let Some(n) = self.note.as_mut() {
+                    n.step = t.chars().next();
+                }
+            }
+            "alter" if parent == Some("pitch") => {
+                if let Some(n) = self.note.as_mut() {
+                    n.alter = t.parse().unwrap_or(0.0);
+                }
+            }
+            "octave" if parent == Some("pitch") => {
+                if let Some(n) = self.note.as_mut() {
+                    n.octave = t.parse().ok();
+                }
+            }
+            "voice" if parent == Some("note") => {
+                if let Some(n) = self.note.as_mut() {
+                    n.voice = Some(t.to_string());
+                }
+            }
+            "staff" if parent == Some("note") => {
+                if let Some(n) = self.note.as_mut() {
+                    n.staff = t.parse().ok();
+                }
+            }
+            "note" => self.finish_note(),
+            "measure" => {
+                if let Some(ps) = self.part.as_mut() {
+                    let mut len = ps.measure_max.max(ps.cursor) - ps.measure_start;
+                    if len <= 0.0
+                        && let Some(ts) = self.score.as_ref().and_then(|s| s.time_sig)
+                    {
+                        len = ts.beats as f64 * 4.0 / ts.beat_type.max(1) as f64;
+                    }
+                    ps.next_measure_start = ps.measure_start + len.max(0.0);
+                    if let Some(s) = self.score.as_mut() {
+                        s.measure_count = s.measure_count.max(ps.ordinal);
+                    }
+                }
+            }
+            "part" => self.part = None,
+            _ => {}
+        }
+    }
+
+    fn finish_note(&mut self) {
+        let (Some(n), Some(ps), Some(score)) =
+            (self.note.take(), self.part.as_mut(), self.score.as_mut())
+        else {
+            return;
+        };
+        if n.grace || n.cue {
+            return;
+        }
+        let dur = n.duration / ps.divisions;
+        let onset = if n.chord {
+            ps.last_onset
+        } else {
+            let o = ps.cursor;
+            ps.last_onset = o;
+            ps.advance(dur);
+            o
+        };
+        if n.rest {
+            return;
+        }
+        let (Some(step), Some(octave)) = (n.step, n.octave) else {
+            return;
+        };
+        let Some(semi) = step_semitone(step) else {
+            return;
+        };
+        let midi = (octave + 1) * 12 + semi + n.alter.round() as i32;
+        if !(0..=127).contains(&midi) {
+            return;
+        }
+        let pitch = midi as u8;
+        let staff = n.staff.unwrap_or(1);
+        let voice = n.voice.unwrap_or_else(|| "1".to_string());
+        let key = (pitch, staff, voice.clone());
+        if n.tie_stop
+            && let Some(&idx) = ps.open_ties.get(&key)
+        {
+            let prev = &mut score.notes[idx];
+            prev.dur = (onset + dur - prev.onset).max(prev.dur);
+            if !n.tie_start {
+                ps.open_ties.remove(&key);
+            }
+            return;
+        }
+        score.notes.push(RawNote {
+            pitch,
+            onset,
+            dur,
+            measure: ps.ordinal.max(1),
+            beat: (onset - ps.measure_start).max(0.0),
+            part: ps.index,
+            staff: Some(staff),
+            voice: Some(voice),
+        });
+        if n.tie_start {
+            ps.open_ties.insert(key, score.notes.len() - 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(parts: &str, part_list: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
+<score-partwise version="3.1">
+  <work><work-title>Test &amp; Piece</work-title></work>
+  <identification><creator type="composer">Someone</creator></identification>
+  <part-list>{part_list}</part-list>
+  {parts}
+</score-partwise>"#
+        )
+    }
+
+    fn note(step: &str, oct: i32, dur: u32, extra: &str) -> String {
+        format!(
+            "<note>{extra}<pitch><step>{step}</step><octave>{oct}</octave></pitch><duration>{dur}</duration><voice>1</voice></note>"
+        )
+    }
+
+    #[test]
+    fn divisions_chords_backup_forward_ties_voices_tempo() {
+        let m1 = format!(
+            r#"<measure number="0" implicit="yes">
+              <attributes><divisions>2</divisions><key><fifths>-1</fifths><mode>minor</mode></key>
+                <time><beats>3</beats><beat-type>4</beat-type></time></attributes>
+              <direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>90</per-minute></metronome></direction-type></direction>
+              {}</measure>"#,
+            note("G", 4, 2, "")
+        );
+        let m2 = format!(
+            r#"<measure number="1">
+              <attributes><divisions>4</divisions></attributes>
+              {c4}{e4}{g4}
+              <note><rest/><duration>4</duration><voice>1</voice></note>
+              {tie1}
+              <backup><duration>12</duration></backup>
+              <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><staff>2</staff></note>
+              <forward><duration>4</duration></forward>
+              <note><grace/><pitch><step>D</step><octave>3</octave></pitch><voice>2</voice><staff>2</staff></note>
+              <note><pitch><step>F</step><alter>1</alter><octave>3</octave></pitch><duration>4</duration><voice>2</voice><staff>2</staff></note>
+            </measure>"#,
+            c4 = note("C", 5, 4, ""),
+            e4 = note("E", 5, 4, "<chord/>"),
+            g4 = note("G", 5, 4, "<chord/>"),
+            tie1 = note("D", 5, 4, r#"<tie type="start"/>"#),
+        );
+        let m3 = format!(
+            r#"<measure number="2">{}{}</measure>"#,
+            note("D", 5, 4, r#"<tie type="stop"/>"#),
+            note("E", 5, 8, "")
+        );
+        let xml = doc(
+            &format!(r#"<part id="P1">{m1}{m2}{m3}</part>"#),
+            r#"<score-part id="P1"><part-name>Piano</part-name></score-part>"#,
+        );
+        let s = parse_musicxml(xml.as_bytes()).unwrap();
+        assert_eq!(s.title.as_deref(), Some("Test & Piece"));
+        assert_eq!(s.composer.as_deref(), Some("Someone"));
+        assert_eq!(
+            s.key,
+            Some(KeySig {
+                fifths: -1,
+                mode: Some(KeyMode::Minor)
+            })
+        );
+        assert_eq!(
+            s.time_sig,
+            Some(TimeSig {
+                beats: 3,
+                beat_type: 4
+            })
+        );
+        assert_eq!(s.tempo, Some(90.0));
+        assert_eq!(s.measure_count, 3);
+        assert_eq!(s.measure_labels, vec!["0", "1", "2"]);
+        assert_eq!(s.parts[0].name.as_deref(), Some("Piano"));
+        let summary: Vec<(u8, f64, f64, u32, f64)> = s
+            .notes
+            .iter()
+            .map(|n| (n.pitch, n.onset, n.dur, n.measure, n.beat))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (67, 0.0, 1.0, 1, 0.0), // pickup G4, divisions=2
+                (48, 1.0, 1.0, 2, 0.0), // C3 voice 2 after backup
+                (72, 1.0, 1.0, 2, 0.0),
+                (76, 1.0, 1.0, 2, 0.0),
+                (79, 1.0, 1.0, 2, 0.0),
+                (54, 3.0, 1.0, 2, 2.0), // F#3 after forward, grace dropped
+                (74, 3.0, 2.0, 2, 2.0), // tied D5 merged across barline
+                (76, 5.0, 2.0, 3, 1.0),
+            ]
+        );
+        let v2: Vec<_> = s
+            .notes
+            .iter()
+            .filter(|n| n.voice.as_deref() == Some("2"))
+            .collect();
+        assert!(v2.iter().all(|n| n.staff == Some(2)));
+    }
+
+    #[test]
+    fn sound_tempo_wins_and_missing_tempo_is_none() {
+        let xml = doc(
+            r#"<part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes>
+               <direction><direction-type><metronome><beat-unit>half</beat-unit><beat-unit-dot/><per-minute>40</per-minute></metronome></direction-type><sound tempo="100"/></direction>
+               <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part>"#,
+            r#"<score-part id="P1"/>"#,
+        );
+        assert_eq!(parse_musicxml(xml.as_bytes()).unwrap().tempo, Some(100.0));
+        let xml = doc(
+            r#"<part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes>
+               <direction><direction-type><metronome><beat-unit>half</beat-unit><beat-unit-dot/><per-minute>40</per-minute></metronome></direction-type></direction>
+               <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part>"#,
+            r#"<score-part id="P1"/>"#,
+        );
+        assert_eq!(parse_musicxml(xml.as_bytes()).unwrap().tempo, Some(120.0));
+        let xml = doc(
+            r#"<part id="P1"><measure number="1"><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part>"#,
+            "",
+        );
+        let s = parse_musicxml(xml.as_bytes()).unwrap();
+        assert_eq!(s.tempo, None);
+        assert_eq!(s.key, None);
+        assert_eq!(s.notes[0].pitch, 60);
+    }
+
+    #[test]
+    fn rejects_non_musicxml() {
+        assert!(parse_musicxml(b"<html><body/></html>").is_err());
+        assert!(parse_musicxml(b"<score-partwise><part>").is_err());
+    }
+}

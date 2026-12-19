@@ -1,0 +1,11 @@
+target/
+node_modules/
+dist/
+venv/
+__pycache__/
+*.log
+*.local
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/

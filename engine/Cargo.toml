@@ -1,0 +1,39 @@
+[package]
+name = "musisearch-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Melody search engine for piano sheet music"
+
+[lib]
+name = "musisearch_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "musisearch-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "musisearch"
+path = "src/bin/cli.rs"
+
+[dependencies]
+midly = "0.5"
+quick-xml = "0.42"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "fs"] }
+tower-http = { version = "0.7", features = ["cors"] }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustc-hash = "2"
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

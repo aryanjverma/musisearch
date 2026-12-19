@@ -1,0 +1,391 @@
+import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { ApiError, errorMessage, getFacets, getHealth, MOCK_MODE, search } from './api/client'
+import type { FacetsResponse, Filters, HealthResponse, Mode } from './api/types'
+import { FiltersPanel } from './components/query/FiltersPanel'
+import { activeFilterCount, cleanFilters } from './lib/filters'
+import { NoteInputToolbar } from './components/query/NoteInputToolbar'
+import { PianoKeyboard } from './components/query/PianoKeyboard'
+import { QueryBar } from './components/query/QueryBar'
+import { StaffEditor } from './components/query/StaffEditor'
+import { ResultsList, type SearchState } from './components/results/ResultsList'
+import { sequenceToEvents, usePlayback } from './hooks/usePlayback'
+import { EXAMPLES } from './lib/examples'
+import { isTypingTarget, mapKey, SHORTCUTS, type KeyCommand } from './lib/keymap'
+import { durationQuarters } from './lib/music'
+import {
+  canRedo,
+  canUndo,
+  editTarget,
+  initialQueryState,
+  MAX_QUERY_NOTES,
+  MIN_QUERY_NOTES,
+  pitchedCount,
+  queryReducer,
+  toQueryNotes,
+} from './state/queryReducer'
+
+const QUERY_PLAY_ID = 'query'
+
+type Health = { status: 'checking' } | { status: 'ok'; data: HealthResponse } | { status: 'down'; message: string }
+
+export default function App() {
+  const [q, dispatch] = useReducer(queryReducer, initialQueryState)
+  const [mode, setMode] = useState<Mode>('exact')
+  const [filters, setFilters] = useState<Filters>({})
+  const [facets, setFacets] = useState<FacetsResponse | null>(null)
+  const [facetsError, setFacetsError] = useState<string | null>(null)
+  const [health, setHealth] = useState<Health>({ status: 'checking' })
+  const [searchState, setSearchState] = useState<SearchState>({ status: 'idle' })
+  /** seq of the last entered pitch whose key flash has finished */
+  const [flashDone, setFlashDone] = useState(0)
+  const [pianoOpen, setPianoOpen] = useState(true)
+  const playback = usePlayback()
+  const abortRef = useRef<AbortController | null>(null)
+
+  const queryNotes = useMemo(() => toQueryNotes(q.notes), [q.notes])
+  const pitched = pitchedCount(q.notes)
+
+  // Facets load once the server is reachable (retried if it comes up later).
+  const healthOk = health.status === 'ok'
+  const healthDownMsg = health.status === 'down' ? health.message : null
+  useEffect(() => {
+    if (!healthOk || facets) return
+    let cancelled = false
+    getFacets()
+      .then((f) => {
+        if (cancelled) return
+        setFacets(f)
+        setFacetsError(null)
+      })
+      .catch((e) => !cancelled && setFacetsError(errorMessage(e)))
+    return () => {
+      cancelled = true
+    }
+  }, [healthOk, healthDownMsg, facets])
+
+  const runSearch = useCallback(
+    async (m: Mode = mode, f: Filters = filters) => {
+      if (pitched < MIN_QUERY_NOTES) return
+      abortRef.current?.abort()
+      const ctrl = new AbortController()
+      abortRef.current = ctrl
+      setSearchState((s) => ({
+        status: 'loading',
+        previous: s.status === 'done' ? s.response : s.status === 'loading' ? s.previous : null,
+      }))
+      try {
+        const response = await search({ notes: queryNotes, mode: m, filters: cleanFilters(f), limit: 20 }, ctrl.signal)
+        if (ctrl.signal.aborted) return
+        setSearchState({ status: 'done', response })
+        // A successful search means the server is up, even if the health check failed earlier.
+        setHealth((h) => (h.status === 'down' ? { status: 'checking' } : h))
+      } catch (e) {
+        if (ctrl.signal.aborted || (e as Error).name === 'AbortError') return
+        setSearchState({ status: 'error', message: errorMessage(e), code: e instanceof ApiError ? e.code : 'unknown' })
+      }
+    },
+    [mode, filters, pitched, queryNotes],
+  )
+
+  // Health check on start, and again after a successful search while the server looked offline.
+  useEffect(() => {
+    if (health.status !== 'checking') return
+    let cancelled = false
+    getHealth()
+      .then((data) => !cancelled && setHealth({ status: 'ok', data }))
+      .catch((e) => !cancelled && setHealth({ status: 'down', message: errorMessage(e) }))
+    return () => {
+      cancelled = true
+    }
+  }, [health.status])
+
+  const hasSearched = searchState.status === 'done' || searchState.status === 'loading'
+
+  const changeMode = (m: Mode) => {
+    setMode(m)
+    if (hasSearched) void runSearch(m, filters)
+  }
+
+  // Filters re-run an existing search, debounced (tempo inputs change per keystroke).
+  const filterTimer = useRef<number | undefined>(undefined)
+  const changeFilters = (f: Filters) => {
+    setFilters(f)
+    if (!hasSearched) return
+    clearTimeout(filterTimer.current)
+    filterTimer.current = window.setTimeout(() => void runSearch(mode, f), 350)
+  }
+
+  const togglePlayQuery = useCallback(() => {
+    if (playback.playingId === QUERY_PLAY_ID) playback.stop()
+    else void playback.play(QUERY_PLAY_ID, sequenceToEvents(queryNotes))
+  }, [playback, queryNotes])
+
+  // Audible + visual feedback whenever a pitch is entered or changed (letters, clicks, arrows, piano, drag).
+  const { previewNote } = playback
+  const durRef = useRef(durationQuarters(q.value, q.dotted))
+  useEffect(() => {
+    durRef.current = durationQuarters(q.value, q.dotted)
+  }, [q.value, q.dotted])
+  useEffect(() => {
+    const sound = q.sound
+    if (!sound) return
+    void previewNote(sound.midi, Math.min(1, durRef.current))
+    const t = window.setTimeout(() => setFlashDone(sound.seq), 220)
+    return () => clearTimeout(t)
+  }, [q.sound, previewNote])
+  const flash = q.sound && q.sound.seq !== flashDone ? q.sound.midi : null
+
+  const runCommand = useCallback(
+    (cmd: KeyCommand) => {
+      switch (cmd.type) {
+        case 'toggleInput':
+          return dispatch({ type: 'toggleInputMode' })
+        case 'escape':
+          return dispatch({ type: 'escape' })
+        case 'letter':
+          return dispatch({ type: 'letter', letter: cmd.letter })
+        case 'duration':
+          return dispatch({ type: 'setDuration', value: cmd.name })
+        case 'dot':
+          return dispatch({ type: 'toggleDot' })
+        case 'rest':
+          return dispatch({ type: 'addRest' })
+        case 'transpose':
+          return dispatch({ type: 'transpose', semitones: cmd.semitones })
+        case 'accidental':
+          return dispatch({ type: 'accidental', kind: cmd.kind })
+        case 'left':
+          return dispatch({ type: 'moveLeft' })
+        case 'right':
+          return dispatch({ type: 'moveRight' })
+        case 'backspace':
+          return dispatch({ type: 'backspace' })
+        case 'delete':
+          return dispatch({ type: 'delete' })
+        case 'undo':
+          return dispatch({ type: 'undo' })
+        case 'redo':
+          return dispatch({ type: 'redo' })
+        case 'play':
+          return togglePlayQuery()
+        case 'search':
+          return void runSearch()
+      }
+    },
+    [togglePlayQuery, runSearch],
+  )
+
+  // Global keyboard shortcuts (registered once; always calls the latest runCommand).
+  const commandRef = useRef(runCommand)
+  useEffect(() => {
+    commandRef.current = runCommand
+  }, [runCommand])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isTypingTarget(e.target)) return
+      const cmd = mapKey(e)
+      if (!cmd) return
+      const el = e.target as HTMLElement | null
+      // Let Space/Enter activate a button the user tabbed to; buttons focused by a mouse click don't keep them.
+      if (
+        (cmd.type === 'play' || cmd.type === 'search') &&
+        el?.matches?.('button, a, summary, [role="button"]') &&
+        el.matches(':focus-visible')
+      )
+        return
+      e.preventDefault()
+      commandRef.current(cmd)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const keyboardActive = useMemo(() => {
+    const a: number[] = []
+    if (flash !== null) a.push(flash)
+    const t = editTarget(q)
+    const sel = t !== null ? q.notes[t] : null
+    if (sel?.midi != null) a.push(sel.midi)
+    if (playback.playingId === QUERY_PLAY_ID && playback.activeIndex !== null) {
+      const m = q.notes[playback.activeIndex]?.midi
+      if (m != null) a.push(m)
+    }
+    return a
+  }, [flash, q, playback.playingId, playback.activeIndex])
+
+  const filterCount = activeFilterCount(filters)
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="logo" aria-hidden="true">
+            ♪
+          </span>
+          <span className="brand-name">musisearch</span>
+          <span className="tagline muted">find piano sheet music by humming it into your keyboard</span>
+        </div>
+        <HealthPill health={health} />
+      </header>
+
+      <main className="layout">
+        <section className="query-col" aria-label="Melody query">
+          <div className="panel">
+            <div className="panel-head">
+              <h2 className="panel-title">Melody</h2>
+              <div className="examples">
+                <span className="muted small">Try:</span>
+                {EXAMPLES.map((ex) => (
+                  <button
+                    key={ex.label}
+                    type="button"
+                    className="link small"
+                    title={ex.hint}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => dispatch({ type: 'load', notes: ex.notes })}
+                  >
+                    {ex.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <NoteInputToolbar
+              inputMode={q.inputMode}
+              value={q.value}
+              dotted={q.dotted}
+              editingSelected={q.selected !== null}
+              canUndo={canUndo(q)}
+              canRedo={canRedo(q)}
+              keyFifths={q.keyFifths}
+              timeSig={q.timeSig}
+              clef={q.clef}
+              onToggleInput={() => dispatch({ type: 'toggleInputMode' })}
+              onValue={(value) => dispatch({ type: 'setDuration', value })}
+              onToggleDot={() => dispatch({ type: 'toggleDot' })}
+              onRest={() => dispatch({ type: 'addRest' })}
+              onAccidental={(kind) => dispatch({ type: 'accidental', kind })}
+              onUndo={() => dispatch({ type: 'undo' })}
+              onRedo={() => dispatch({ type: 'redo' })}
+              onKey={(fifths) => dispatch({ type: 'setKey', fifths })}
+              onTimeSig={(timeSig) => dispatch({ type: 'setTimeSig', timeSig })}
+              onClef={(clef) => dispatch({ type: 'setClef', clef })}
+            />
+            <StaffEditor
+              notes={q.notes}
+              selected={q.selected}
+              cursor={q.cursor}
+              inputMode={q.inputMode}
+              value={q.value}
+              keyFifths={q.keyFifths}
+              timeSig={q.timeSig}
+              clef={q.clef}
+              playingIndex={playback.playingId === QUERY_PLAY_ID ? playback.activeIndex : null}
+              onInsert={(midi) => dispatch({ type: 'insertNote', midi })}
+              onSelect={(index) => dispatch({ type: 'select', index })}
+              onSetCursor={(index) => dispatch({ type: 'setCursor', index })}
+              onSetPitch={(index, midi) => dispatch({ type: 'setPitch', index, midi })}
+              onPreview={(midi) => void previewNote(midi, 0.5)}
+            />
+            <div className="staff-status muted small">
+              <span aria-live="polite">
+                {q.inputMode ? (
+                  <>
+                    <span className="mode-badge">Note input</span> Click the staff or type <kbd>A</kbd>–<kbd>G</kbd> to add
+                    notes at the blue caret · <kbd>Esc</kbd> to leave
+                  </>
+                ) : q.selected !== null ? (
+                  <>Note {q.selected + 1} selected — type a letter, use <kbd>↑</kbd>/<kbd>↓</kbd> or drag to change its pitch</>
+                ) : (
+                  <>
+                    Press <kbd>N</kbd> (or the pen button) for note input, or just type <kbd>A</kbd>–<kbd>G</kbd>. Click a note
+                    to select it.
+                  </>
+                )}
+              </span>
+              <span className="staff-count">
+                {q.notes.length} {q.notes.length === 1 ? 'note' : 'notes'}
+              </span>
+            </div>
+            <PianoKeyboard
+              active={keyboardActive}
+              onNote={(midi) => dispatch({ type: 'addNote', midi })}
+              open={pianoOpen}
+              onToggle={() => setPianoOpen((o) => !o)}
+              replacing={q.selected !== null}
+            />
+            {q.notes.length >= MAX_QUERY_NOTES && (
+              <p className="warn small">A query can have at most {MAX_QUERY_NOTES} notes.</p>
+            )}
+            <QueryBar
+              mode={mode}
+              onMode={changeMode}
+              pitchedCount={pitched}
+              noteCount={q.notes.length}
+              playing={playback.playingId === QUERY_PLAY_ID}
+              searching={searchState.status === 'loading'}
+              onPlay={togglePlayQuery}
+              onSearch={() => void runSearch()}
+              onClear={() => dispatch({ type: 'clear' })}
+            />
+          </div>
+          <FiltersPanel facets={facets} error={facets ? null : (healthDownMsg ?? facetsError)} filters={filters} onChange={changeFilters} />
+          <details className="panel shortcuts">
+            <summary className="panel-title">Keyboard shortcuts</summary>
+            <p className="muted small">MuseScore note-input shortcuts.</p>
+            <dl>
+              {SHORTCUTS.map((sc) => (
+                <Fragment key={sc.action}>
+                  <dt>
+                    {sc.keys.map((combo, i) => (
+                      <Fragment key={i}>
+                        {i > 0 && (sc.keys.length === 2 && combo.length === 1 && sc.keys[0][0] === '1' ? '–' : ' / ')}
+                        {combo.map((k, j) => (
+                          <Fragment key={j}>
+                            {j > 0 && '+'}
+                            <kbd>{k}</kbd>
+                          </Fragment>
+                        ))}
+                      </Fragment>
+                    ))}
+                  </dt>
+                  <dd>{sc.action}</dd>
+                </Fragment>
+              ))}
+              <dt>Mouse</dt>
+              <dd>In note input, hover to preview and click to add; click a note to select, drag it up/down to change pitch</dd>
+            </dl>
+          </details>
+        </section>
+
+        <section className="results-col" aria-label="Results" aria-live="polite">
+          <ResultsList
+            state={searchState}
+            playback={playback}
+            onRetry={() => void runSearch()}
+            hasFilters={filterCount > 0}
+          />
+        </section>
+      </main>
+    </div>
+  )
+}
+
+function HealthPill({ health }: { health: Health }) {
+  if (health.status === 'checking') return <span className="pill">Connecting…</span>
+  if (health.status === 'down')
+    return (
+      <span className="pill bad" title={health.message}>
+        ● Server offline
+      </span>
+    )
+  const d = health.data
+  return (
+    <span
+      className="pill good"
+      title={`${d.lineCount.toLocaleString()} lines · ${d.noteCount.toLocaleString()} notes · index built in ${d.buildMs} ms · v${d.version}`}
+    >
+      ● {d.songCount} {d.songCount === 1 ? 'song' : 'songs'}
+      {MOCK_MODE ? ' · mock data' : ''}
+    </span>
+  )
+}

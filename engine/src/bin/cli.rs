@@ -1,0 +1,525 @@
+//! musisearch command-line tool.
+//!
+//! musisearch [--corpus DIR] index
+//! musisearch [--corpus DIR] songs
+//! musisearch [--corpus DIR] themes <song-id>
+//! musisearch [--corpus DIR] search [--mode any|exact] --notes "60:1,62:0.5,r:1,64:1" [--genre x] [--limit n] [--json]
+//! musisearch [--corpus DIR] bench [--queries N] [--len L] [--errors K] [--seed S]
+//! musisearch import-pdmx --csv <PDMX.csv> --mxl-root <DIR> --out <DIR> [--limit N]
+
+use musisearch_engine::api::types;
+use musisearch_engine::ingest::pdmx::{PdmxImportOptions, import_pdmx};
+use musisearch_engine::search::{Filters, QueryNote};
+use musisearch_engine::{Catalog, Mode, SearchOptions, SearchRequest, search};
+use std::path::PathBuf;
+
+const USAGE: &str = "usage: musisearch [--corpus DIR] <index | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N]>";
+
+/// Tiny deterministic PRNG (xorshift64*), so benchmarks are reproducible without extra deps.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+struct BenchQuery {
+    song: u32,
+    notes: Vec<QueryNote>,
+    transpose: i32,
+}
+
+/// Sample queries from real corpus lines (random line, random start), with an optional
+/// random transposition (any-key) and `errors` wrong notes (±1–2 semitones).
+fn sample_queries(
+    cat: &Catalog,
+    n: usize,
+    len: usize,
+    errors: usize,
+    rng: &mut Rng,
+) -> Vec<BenchQuery> {
+    let pool: Vec<_> = cat.lines.iter().filter(|l| l.notes.len() >= len).collect();
+    if pool.is_empty() {
+        return vec![];
+    }
+    (0..n)
+        .map(|_| {
+            let line = pool[rng.below(pool.len())];
+            let start = rng.below(line.notes.len() - len + 1);
+            let transpose = rng.below(13) as i32 - 6;
+            let mut notes: Vec<QueryNote> = (start..start + len)
+                .map(|i| {
+                    let nt = &line.notes[i];
+                    let d = if i + 1 < start + len {
+                        line.notes[i + 1].onset - nt.onset
+                    } else {
+                        nt.dur
+                    };
+                    QueryNote {
+                        midi: Some((nt.pitch as i32 + transpose).clamp(0, 127)),
+                        duration: if d > 0.0 { d } else { 0.25 },
+                    }
+                })
+                .collect();
+            for _ in 0..errors {
+                let i = 1 + rng.below(len - 2);
+                let delta = [-2, -1, 1, 2][rng.below(4)];
+                if let Some(m) = notes[i].midi.as_mut() {
+                    *m = (*m + delta).clamp(0, 127);
+                }
+            }
+            BenchQuery {
+                song: line.song,
+                notes,
+                transpose,
+            }
+        })
+        .collect()
+}
+
+fn pct(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
+}
+
+fn run_bench_case(
+    cat: &Catalog,
+    nq: usize,
+    len: usize,
+    errors: usize,
+    seed: usize,
+    no_brute: bool,
+    par_queries: bool,
+) -> anyhow::Result<()> {
+    let mut rng = Rng(seed as u64 | 1);
+    let base = sample_queries(cat, nq, len, errors, &mut rng);
+    anyhow::ensure!(!base.is_empty(), "no line has >= {len} notes");
+    println!(
+        "\nqueries: {} x {len} notes, {errors} wrong note(s), seed {seed}, threads {}",
+        base.len(),
+        rayon::current_num_threads()
+    );
+    println!(
+        "{:<6} {:<6} {:>9} {:>9} {:>9} {:>9} {:>8} {:>8} {:>9}",
+        "mode", "path", "p50 ms", "p95 ms", "p99 ms", "max ms", "top1", "top10", "qps(par)"
+    );
+    let paths: Vec<(&str, SearchOptions)> = if no_brute {
+        vec![(
+            "index",
+            SearchOptions {
+                force_index: true,
+                ..Default::default()
+            },
+        )]
+    } else {
+        vec![
+            (
+                "index",
+                SearchOptions {
+                    force_index: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "brute",
+                SearchOptions {
+                    force_brute: true,
+                    ..Default::default()
+                },
+            ),
+        ]
+    };
+    for mode in [Mode::Any, Mode::Exact] {
+        for &(path, opts) in &paths {
+            let reqs: Vec<(u32, SearchRequest)> = base
+                .iter()
+                .map(|b| {
+                    let mut notes = b.notes.clone();
+                    if mode == Mode::Exact {
+                        // undo the random transposition so exact-key queries are in the score's key
+                        for n in &mut notes {
+                            n.midi = n.midi.map(|m| (m - b.transpose).clamp(0, 127));
+                        }
+                    }
+                    (
+                        b.song,
+                        SearchRequest {
+                            notes,
+                            mode,
+                            filters: None,
+                            limit: Some(10),
+                            max_per_song: Some(1),
+                        },
+                    )
+                })
+                .collect();
+            let mut lat = Vec::with_capacity(reqs.len());
+            let (mut top1, mut top10) = (0usize, 0usize);
+            for (song, req) in &reqs {
+                let t = std::time::Instant::now();
+                let out = search(cat, req, &opts).map_err(|e| anyhow::anyhow!("{e}"))?;
+                lat.push(t.elapsed().as_secs_f64() * 1e3);
+                if out.hits.first().is_some_and(|h| h.song == *song) {
+                    top1 += 1;
+                }
+                if out.hits.iter().take(10).any(|h| h.song == *song) {
+                    top10 += 1;
+                }
+            }
+            lat.sort_by(f64::total_cmp);
+            let qps = if par_queries {
+                let t = std::time::Instant::now();
+                {
+                    use rayon::prelude::*;
+                    reqs.par_iter().for_each(|(_, r)| {
+                        let _ = search(cat, r, &opts);
+                    });
+                }
+                reqs.len() as f64 / t.elapsed().as_secs_f64()
+            } else {
+                0.0
+            };
+            let n = reqs.len() as f64;
+            println!(
+                "{:<6} {:<6} {:>9.3} {:>9.3} {:>9.3} {:>9.3} {:>7.1}% {:>7.1}% {:>9.1}",
+                format!("{mode:?}").to_lowercase(),
+                path,
+                pct(&lat, 0.5),
+                pct(&lat, 0.95),
+                pct(&lat, 0.99),
+                lat.last().copied().unwrap_or(0.0),
+                100.0 * top1 as f64 / n,
+                100.0 * top10 as f64 / n,
+                qps
+            );
+        }
+    }
+    Ok(())
+}
+
+fn bench(
+    cat: &Catalog,
+    load_stats: &musisearch_engine::ingest::LoadStats,
+    args: &[String],
+) -> anyhow::Result<()> {
+    let get = |k: &str, d: usize| -> usize {
+        args.iter()
+            .position(|a| a == k)
+            .and_then(|i| args.get(i + 1))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let (nq, len, errors, seed) = (
+        get("--queries", 200),
+        get("--len", 8),
+        get("--errors", 0),
+        get("--seed", 42),
+    );
+    let no_brute = args.iter().any(|a| a == "--no-brute");
+    let suite = args.iter().any(|a| a == "--suite");
+    let no_par = args.iter().any(|a| a == "--no-par");
+    print_index_stats(cat, load_stats);
+    let empty_songs = cat.songs.iter().filter(|s| s.lines.is_empty()).count();
+    if empty_songs > 0 {
+        println!("songs with 0 lines: {empty_songs}");
+    }
+    if suite {
+        for l in [6, 8, 12] {
+            for e in [0, 1] {
+                run_bench_case(cat, nq, l, e, seed, no_brute, !no_par)?;
+            }
+        }
+    } else {
+        anyhow::ensure!(len >= 4, "--len must be >= 4");
+        anyhow::ensure!(errors == 0 || len >= 3, "--errors needs --len >= 3");
+        run_bench_case(cat, nq, len, errors, seed, no_brute, !no_par)?;
+    }
+    Ok(())
+}
+
+fn parse_notes(s: &str) -> anyhow::Result<Vec<QueryNote>> {
+    s.split(',')
+        .filter(|t| !t.trim().is_empty())
+        .map(|tok| {
+            let (p, d) = tok.trim().split_once(':').unwrap_or((tok.trim(), "1"));
+            let duration: f64 = d
+                .trim()
+                .parse()
+                .map_err(|_| anyhow::anyhow!("bad duration in '{tok}'"))?;
+            let midi = match p.trim() {
+                "r" | "R" => None,
+                x => Some(
+                    x.parse::<i32>()
+                        .map_err(|_| anyhow::anyhow!("bad pitch in '{tok}'"))?,
+                ),
+            };
+            Ok(QueryNote { midi, duration })
+        })
+        .collect()
+}
+
+fn run_import_pdmx(args: &[String]) -> anyhow::Result<()> {
+    let mut csv: Option<PathBuf> = None;
+    let mut mxl_root: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut limit: Option<usize> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--csv" => csv = it.next().map(PathBuf::from),
+            "--mxl-root" => mxl_root = it.next().map(PathBuf::from),
+            "--out" => out = it.next().map(PathBuf::from),
+            "--limit" => {
+                limit = Some(
+                    it.next()
+                        .ok_or_else(|| anyhow::anyhow!("--limit needs a number"))?
+                        .parse()?,
+                );
+            }
+            other => anyhow::bail!("unknown argument '{other}'\n{USAGE}"),
+        }
+    }
+    let stats = import_pdmx(&PdmxImportOptions {
+        csv: csv.ok_or_else(|| anyhow::anyhow!("--csv is required"))?,
+        mxl_root: mxl_root.ok_or_else(|| anyhow::anyhow!("--mxl-root is required"))?,
+        out: out.ok_or_else(|| anyhow::anyhow!("--out is required"))?,
+        limit,
+    })?;
+    stats.print_summary();
+    Ok(())
+}
+
+fn memory_mb() -> Option<(f64, f64)> {
+    #[cfg(windows)]
+    {
+        let pid = std::process::id();
+        let out = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "$p = Get-Process -Id {pid}; Write-Output \"$($p.WorkingSet64) $($p.PeakWorkingSet64)\""
+                ),
+            ])
+            .output()
+            .ok()?;
+        let s = String::from_utf8_lossy(&out.stdout);
+        let mut it = s.split_whitespace();
+        let ws: u64 = it.next()?.parse().ok()?;
+        let peak: u64 = it.next()?.parse().ok()?;
+        Some((ws as f64 / (1024.0 * 1024.0), peak as f64 / (1024.0 * 1024.0)))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+fn print_index_stats(cat: &Catalog, stats: &musisearch_engine::ingest::LoadStats) {
+    let ival_postings = cat.interval_idx.posting_count();
+    let abs_postings = cat.abs_idx.posting_count();
+    let ival_max = cat.interval_idx.max_posting_len();
+    let abs_max = cat.abs_idx.max_posting_len();
+    println!(
+        "{} songs, {} lines, {} notes, {} interval grams ({} postings, max {}), {} abs grams ({} postings, max {}), built in {} ms",
+        cat.songs.len(),
+        cat.lines.len(),
+        cat.note_count,
+        cat.interval_idx.len(),
+        ival_postings,
+        ival_max,
+        cat.abs_idx.len(),
+        abs_postings,
+        abs_max,
+        cat.build_ms
+    );
+    if let Some((ws, peak)) = memory_mb() {
+        println!("working set: {ws:.1} MiB (peak: {peak:.1} MiB)");
+    }
+    let fail_pct = if stats.total_files > 0 {
+        100.0 * stats.failed_files as f64 / stats.total_files as f64
+    } else {
+        0.0
+    };
+    println!(
+        "files: {} total, {} loaded, {} failed ({fail_pct:.2}%)",
+        stats.total_files, stats.loaded_files, stats.failed_files
+    );
+    if !stats.failure_reasons.is_empty() {
+        let mut reasons: Vec<_> = stats.failure_reasons.iter().collect();
+        reasons.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        println!("failure reasons:");
+        for (reason, count) in reasons.into_iter().take(20) {
+            println!("  {:>6}  {reason}", count);
+        }
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut corpus = std::env::var_os("MUSISEARCH_CORPUS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("../corpus"));
+    if let Some(i) = args.iter().position(|a| a == "--corpus") {
+        anyhow::ensure!(i + 1 < args.len(), "--corpus needs a value");
+        corpus = PathBuf::from(args.remove(i + 1));
+        args.remove(i);
+    }
+    let Some(cmd) = args.first().cloned() else {
+        println!("{USAGE}");
+        return Ok(());
+    };
+    if cmd == "import-pdmx" {
+        return run_import_pdmx(&args[1..]);
+    }
+    let (cat, load_stats) = Catalog::build_with_stats(&corpus)?;
+    match cmd.as_str() {
+        "index" => {
+            print_index_stats(&cat, &load_stats);
+        }
+        "songs" => {
+            for s in &cat.songs {
+                let sum = types::song_summary(s);
+                println!(
+                    "{:<32} {:<45} {:<22} key={:<18} time={:<5} tempo={:<6} measures={:<4} lines={:<3} themes={}",
+                    s.id,
+                    sum.title,
+                    sum.composer.unwrap_or_default(),
+                    sum.key_name.unwrap_or_else(|| "-".into()),
+                    sum.time_signature
+                        .map(|t| format!("{}/{}", t.beats, t.beat_type))
+                        .unwrap_or_else(|| "-".into()),
+                    sum.tempo_bpm
+                        .map(|t| t.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                    sum.measure_count,
+                    sum.line_count,
+                    sum.theme_count
+                );
+                for l in cat.song_lines(s) {
+                    let head: Vec<String> = l
+                        .notes
+                        .iter()
+                        .take(12)
+                        .map(|n| n.pitch.to_string())
+                        .collect();
+                    println!(
+                        "    line {:<4} {:<8} part={:<18} staff={:<4} voice={:<4} track={:<4} top={:<5} notes={:<5} [{}]",
+                        l.id,
+                        format!("{:?}", l.kind),
+                        l.part.clone().unwrap_or_default(),
+                        l.staff.map(|x| x.to_string()).unwrap_or_default(),
+                        l.voice.clone().unwrap_or_default(),
+                        l.track.map(|x| x.to_string()).unwrap_or_default(),
+                        l.is_top,
+                        l.notes.len(),
+                        head.join(" ")
+                    );
+                }
+            }
+        }
+        "themes" => {
+            let id = args
+                .get(1)
+                .ok_or_else(|| anyhow::anyhow!("themes needs a song id"))?;
+            let s = cat
+                .song(id)
+                .ok_or_else(|| anyhow::anyhow!("no song '{id}'"))?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&types::song_detail(&cat, s).themes)?
+            );
+        }
+        "search" => {
+            let mut mode = Mode::Any;
+            let mut notes = None;
+            let mut genres = vec![];
+            let mut limit = 10;
+            let mut json = false;
+            let mut it = args.iter().skip(1);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--mode" => {
+                        mode = match it.next().map(String::as_str) {
+                            Some("exact") => Mode::Exact,
+                            Some("any") => Mode::Any,
+                            other => anyhow::bail!("bad --mode {other:?}"),
+                        }
+                    }
+                    "--notes" => {
+                        notes = Some(parse_notes(
+                            it.next()
+                                .ok_or_else(|| anyhow::anyhow!("--notes needs a value"))?,
+                        )?)
+                    }
+                    "--genre" => genres.push(it.next().cloned().unwrap_or_default()),
+                    "--limit" => limit = it.next().and_then(|x| x.parse().ok()).unwrap_or(10),
+                    "--json" => json = true,
+                    other => anyhow::bail!("unknown argument {other}\n{USAGE}"),
+                }
+            }
+            let req = SearchRequest {
+                notes: notes.ok_or_else(|| anyhow::anyhow!("--notes is required"))?,
+                mode,
+                filters: Some(Filters {
+                    genres: Some(genres),
+                    ..Default::default()
+                }),
+                limit: Some(limit),
+                max_per_song: None,
+            };
+            let out = search(&cat, &req, &SearchOptions::default())
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let resp = types::search_response(&cat, &out);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                println!(
+                    "{} results in {:.2} ms ({} candidates)",
+                    resp.results.len(),
+                    resp.took_ms,
+                    resp.candidates_considered
+                );
+                for r in &resp.results {
+                    println!(
+                        "#{:<2} {:.3} {:<40} line {:<3} {:<7} m.{}:{} - m.{}:{}  t={:+}  pitch={:.2} rhythm={:.2} theme={:.2} top={}{}",
+                        r.rank,
+                        r.score,
+                        r.song.title,
+                        r.line.line_id,
+                        format!("{:?}", r.line.kind).to_lowercase(),
+                        r.span.start_measure_label,
+                        r.span.start_beat,
+                        r.span.end_measure_label,
+                        r.span.end_beat,
+                        r.transposition,
+                        r.score_breakdown.pitch,
+                        r.score_breakdown.rhythm,
+                        r.score_breakdown.theme,
+                        r.score_breakdown.top_line,
+                        r.theme_id
+                            .map(|t| format!(" theme={t}"))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+        }
+        "bench" => bench(&cat, &load_stats, &args[1..])?,
+        _ => anyhow::bail!("unknown command '{cmd}'\n{USAGE}"),
+    }
+    Ok(())
+}

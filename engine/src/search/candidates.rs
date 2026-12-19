@@ -1,0 +1,279 @@
+//! Candidate generation by n-gram diagonal voting (DESIGN §3 Candidates).
+
+use crate::config::{DIAG_SPREAD, MAX_CANDIDATES, MAX_GRAM_POSTINGS, MIN_ACTIVE_GRAMS};
+use crate::index::{NgramIndex, abs_key, ival_key};
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+
+/// Bias added to signed `diag` so `(line, diag)` packs monotonically into `u64`.
+const DIAG_BIAS: i32 = 1 << 30;
+
+/// A (line, diagonal) pair; `diag` is the line note index aligned with query note 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Candidate {
+    pub line: u32,
+    pub diag: i32,
+    /// Votes including neighbouring diagonals (diag±DIAG_SPREAD).
+    pub votes: u32,
+    /// Votes on exactly this diagonal (tie-breaker).
+    pub exact_votes: u32,
+}
+
+/// Wrapper that orders the **best** candidate as smallest (for a bounded min-heap).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeapItem(Candidate);
+
+impl Ord for HeapItem {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Reverse of the desired global ranking so `BinaryHeap::peek` returns the worst kept item.
+        other
+            .0
+            .votes
+            .cmp(&self.0.votes)
+            .then(other.0.exact_votes.cmp(&self.0.exact_votes))
+            .then(self.0.line.cmp(&other.0.line))
+            .then(self.0.diag.cmp(&other.0.diag))
+    }
+}
+
+impl PartialOrd for HeapItem {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Query gram keys with their query positions.
+pub fn query_grams(
+    pitches: &[u8],
+    ivals: &[i8],
+    exact: bool,
+    ival_gram: usize,
+    abs_gram: usize,
+) -> Vec<(usize, u32)> {
+    if exact {
+        pitches.windows(abs_gram).map(abs_key).enumerate().collect()
+    } else {
+        ivals.windows(ival_gram).map(ival_key).enumerate().collect()
+    }
+}
+
+/// Vote for (line, diag) pairs; `allowed[line]` restricts to filtered lines.
+pub fn vote(
+    index: &NgramIndex,
+    grams: &[(usize, u32)],
+    allowed: &[bool],
+    qlen: usize,
+) -> Vec<Candidate> {
+    vote_filtered(index, grams, Some(allowed), qlen)
+}
+
+/// Vote for (line, diag) pairs using packed `(line, diag)` sorting, O(k) sliding-window
+/// smoothing, per-line suppression, and a bounded top-K heap (zero hash lookups).
+pub fn vote_filtered(
+    index: &NgramIndex,
+    grams: &[(usize, u32)],
+    allowed: Option<&[bool]>,
+    qlen: usize,
+) -> Vec<Candidate> {
+    // Gather active posting slices, sorted rarest-first, and skip ultra-common grams
+    // (like repeated notes `[0,0,0]`) when enough rarer grams remain.
+    let mut lists: Vec<(usize, &[crate::model::Posting])> = Vec::with_capacity(grams.len());
+    for &(qpos, key) in grams {
+        let p = index.get(key);
+        if !p.is_empty() {
+            lists.push((qpos, p));
+        }
+    }
+    if lists.is_empty() {
+        return Vec::new();
+    }
+    lists.sort_unstable_by_key(|(_, p)| p.len());
+    let mut active_len = lists.len();
+    while active_len > MIN_ACTIVE_GRAMS && lists[active_len - 1].1.len() > MAX_GRAM_POSTINGS {
+        active_len -= 1;
+    }
+    lists.truncate(active_len);
+    let total: usize = lists.iter().map(|(_, p)| p.len()).sum();
+
+    let mut raw: Vec<u64> = Vec::with_capacity(total);
+    match allowed {
+        None => {
+            for (qpos, list) in lists {
+                let qp = qpos as i32;
+                for p in list {
+                    let db = (p.pos as i32 - qp).wrapping_add(DIAG_BIAS) as u32;
+                    raw.push(((p.line as u64) << 32) | db as u64);
+                }
+            }
+        }
+        Some(mask) => {
+            for (qpos, list) in lists {
+                let qp = qpos as i32;
+                for p in list {
+                    if mask.get(p.line as usize).copied().unwrap_or(false) {
+                        let db = (p.pos as i32 - qp).wrapping_add(DIAG_BIAS) as u32;
+                        raw.push(((p.line as u64) << 32) | db as u64);
+                    }
+                }
+            }
+        }
+    }
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    raw.sort_unstable();
+
+    let radius = ((qlen / 2) as i32).max(DIAG_SPREAD);
+    let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(MAX_CANDIDATES + 1);
+    let mut rle: Vec<(i32, u32)> = Vec::new();
+    let mut line_cands: Vec<Candidate> = Vec::new();
+    let mut line_picked: Vec<i32> = Vec::new();
+
+    let mut i = 0;
+    while i < raw.len() {
+        let line = (raw[i] >> 32) as u32;
+        rle.clear();
+        // Run-length encode all distinct diagonals on `line` (already sorted by diag).
+        while i < raw.len() && (raw[i] >> 32) as u32 == line {
+            let key = raw[i];
+            let mut cnt = 1u32;
+            i += 1;
+            while i < raw.len() && raw[i] == key {
+                cnt += 1;
+                i += 1;
+            }
+            let diag = (key as u32).wrapping_sub(DIAG_BIAS as u32) as i32;
+            rle.push((diag, cnt));
+        }
+
+        // Fast path: if the line has only 1 hit total and the heap is already full with >1 votes, skip!
+        if rle.len() == 1 && heap.len() == MAX_CANDIDATES {
+            let (diag, exact_votes) = rle[0];
+            let c = Candidate {
+                line,
+                diag,
+                votes: exact_votes,
+                exact_votes,
+            };
+            if let Some(worst) = heap.peek()
+                && HeapItem(c) < *worst
+            {
+                heap.pop();
+                heap.push(HeapItem(c));
+            }
+            continue;
+        }
+
+        // Two-pointer sliding-window smoothing over [diag - DIAG_SPREAD, diag + DIAG_SPREAD].
+        line_cands.clear();
+        let (mut lo, mut hi, mut win_sum) = (0usize, 0usize, 0u32);
+        let worst_votes = if heap.len() == MAX_CANDIDATES {
+            heap.peek().map_or(0, |w| w.0.votes)
+        } else {
+            0
+        };
+        for idx in 0..rle.len() {
+            let (diag, exact_votes) = rle[idx];
+            while hi < rle.len() && rle[hi].0 <= diag + DIAG_SPREAD {
+                win_sum += rle[hi].1;
+                hi += 1;
+            }
+            while lo < rle.len() && rle[lo].0 < diag - DIAG_SPREAD {
+                win_sum -= rle[lo].1;
+                lo += 1;
+            }
+            if win_sum >= worst_votes {
+                line_cands.push(Candidate {
+                    line,
+                    diag,
+                    votes: win_sum,
+                    exact_votes,
+                });
+            }
+        }
+        if line_cands.is_empty() {
+            continue;
+        }
+        if line_cands.len() > 1 {
+            line_cands.sort_unstable_by(|a, b| {
+                b.votes
+                    .cmp(&a.votes)
+                    .then(b.exact_votes.cmp(&a.exact_votes))
+                    .then(a.diag.cmp(&b.diag))
+            });
+        }
+        line_picked.clear();
+        for c in &line_cands {
+            if line_picked.iter().any(|&d| (d - c.diag).abs() <= radius) {
+                continue;
+            }
+            line_picked.push(c.diag);
+            if heap.len() < MAX_CANDIDATES {
+                heap.push(HeapItem(*c));
+            } else if let Some(worst) = heap.peek() {
+                if HeapItem(*c) < *worst {
+                    heap.pop();
+                    heap.push(HeapItem(*c));
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut picked: Vec<Candidate> = heap.into_iter().map(|h| h.0).collect();
+    picked.sort_unstable_by(|a, b| {
+        b.votes
+            .cmp(&a.votes)
+            .then(b.exact_votes.cmp(&a.exact_votes))
+            .then(a.line.cmp(&b.line))
+            .then(a.diag.cmp(&b.diag))
+    });
+    picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features;
+    use crate::model::{Line, LineKind, Note};
+
+    #[test]
+    fn diagonal_voting_tolerates_a_wrong_note() {
+        let pitches: Vec<u8> = vec![50, 55, 60, 62, 64, 65, 67, 69, 71, 72, 60, 55];
+        let notes: Vec<Note> = pitches
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| Note {
+                pitch: p,
+                onset: i as f64,
+                dur: 1.0,
+                measure: 1,
+                beat: 0.0,
+            })
+            .collect();
+        let line = Line {
+            id: 0,
+            song: 0,
+            kind: LineKind::Skyline,
+            part: None,
+            staff: None,
+            voice: None,
+            track: None,
+            is_top: true,
+            ivals: features::intervals(&notes),
+            rhythm: features::rhythm_buckets(&notes),
+            notes,
+        };
+        let idx = NgramIndex::build_intervals(&[line]);
+        // query = notes 3..10 transposed +2 with one wrong note
+        let mut q: Vec<u8> = pitches[3..10].iter().map(|p| p + 2).collect();
+        q[6] += 1;
+        let qi = features::pitch_intervals(&q);
+        let grams = query_grams(&q, &qi, false, 3, 4);
+        let c = vote(&idx, &grams, &[true], q.len());
+        assert_eq!(c[0].line, 0);
+        assert_eq!(c[0].diag, 3);
+        assert!(vote(&idx, &grams, &[false], q.len()).is_empty());
+    }
+}
