@@ -258,6 +258,10 @@ async fn list_songs(
         .get("genre")
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty());
+    let instrument = params
+        .get("instrument")
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
     let songs: Vec<_> = cat
         .songs
         .iter()
@@ -275,6 +279,11 @@ async fn list_songs(
             genre
                 .as_ref()
                 .is_none_or(|g| s.meta.genres.iter().any(|x| x.to_lowercase() == *g))
+        })
+        .filter(|s| {
+            instrument
+                .as_ref()
+                .is_none_or(|i| s.meta.instruments.iter().any(|x| x == i))
         })
         .map(types::song_summary)
         .collect();

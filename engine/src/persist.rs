@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
 /// On-disk format version; bump when the snapshot layout changes.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 const MAGIC: &[u8; 4] = b"MSIX";
 
@@ -151,6 +151,7 @@ struct NgramIndexData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct FacetsData {
     genres: Vec<(String, usize)>,
+    instruments: Vec<(String, usize)>,
     keys: Vec<((i8, Option<u8>), usize)>,
     time_signatures: Vec<((u32, u32), usize)>,
     tempo: Option<(f32, f32)>,
@@ -274,6 +275,7 @@ fn index_from_data(data: NgramIndexData) -> NgramIndex {
 fn facets_to_data(f: &Facets) -> FacetsData {
     FacetsData {
         genres: f.genres.clone(),
+        instruments: f.instruments.clone(),
         keys: f
             .keys
             .iter()
@@ -292,6 +294,7 @@ fn facets_to_data(f: &Facets) -> FacetsData {
 fn facets_from_data(f: FacetsData) -> Facets {
     Facets {
         genres: f.genres,
+        instruments: f.instruments,
         keys: f
             .keys
             .into_iter()

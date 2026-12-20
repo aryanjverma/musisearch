@@ -463,3 +463,30 @@ All runs are on a quiet machine with no other agents or builds running: Intel Co
   - collapse identical passages in results, shown as "also appears in N scores"
   - IDF-weighted (rarity-weighted) re-ranking
   - an mmap/zero-copy snapshot to cut the 4 s load
+
+## 10. All-instruments corpus
+
+`import-pdmx --all-instruments` over the full PDMX (254,077 rows): 31,221 dropped for license conflicts, 145,502 outside PDMX's deduplicated subset, 6,828 merged as another arrangement of the same song (melody fingerprint + title, most popular kept; 5,472 with matching titles, 1,356 near-identical content under different titles), 603 with no usable lines, 33 missing paths. **69,890 songs kept** (1.2 GB corpus, import ~4.6 min).
+
+| | Solo piano v2 | All instruments |
+|---|---|---|
+| Songs / lines / notes | 16,105 / 98,550 / 17.3M | 69,890 / 382,353 / 78.2M |
+| Snapshot | 652 MB | 2.95 GB |
+| Snapshot load: working set / peak | 0.9 GB / 1.7 GB | 4.1 GB / 7.3 GB |
+| `build-index` peak | 3.3 GB | 14.7 GB (~9.5 min) |
+
+Instrument facets: piano 27,227 · solo piano 18,161 · voice 16,516 · woodwinds 11,063 · strings 7,295 · brass 6,880 · keyboard 4,267 · guitar 4,136 · percussion (pitched) 2,552 · other 19,225 (mostly unnamed single-staff folk tunes).
+
+Candidate limits (`MAX_GRAM_POSTINGS`, `MAX_CANDIDATES`, the short-query budgets) now scale linearly with index postings relative to 17M (the solo-piano index, so it is unchanged). Bench: 500 queries, seed 42, `--source top --min-distinct 3 --no-brute`, laptop (8 threads); top-1 / top-10 / top-1~ (identical melody first) / p50 / p95 ms:
+
+| Corpus, query | any key | exact key |
+|---|---|---|
+| Piano, 8 notes, 0 errors | 78.8 / 95.8 / 97.6 · 5 / 50 | 89.8 / 98.0 / 99.2 · 2 / 19 |
+| Piano, 8 notes, 1 error | 37.8 / 56.6 / 41.8 · 39 / 54 | 61.8 / 86.2 / 63.8 · 9 / 21 |
+| Piano, 12 notes, 1 error | 87.6 / 94.4 / 90.8 · 7 / 15 | 93.2 / 96.4 / 95.8 · 2 / 5 |
+| All, 8 notes, 0 errors | 68.0 / 87.8 / 95.0 · 33 / 276 | 83.6 / 96.6 / 98.0 · 9 / 122 |
+| All, 8 notes, 1 error | 24.4 / 39.6 / 28.0 · 165 / 278 | 41.0 / 63.8 / 43.8 · 43 / 116 |
+| All, 12 notes, 1 error | 76.4 / 88.8 / 81.6 · 39 / 86 | 86.0 / 95.0 / 90.2 · 12 / 26 |
+
+Without scaling, the all-instruments any-key numbers were 61.2 (8/0), 16.2 (8/1) and 52.4 (12/1) top-1; sqrt scaling gave 66.2 / 20.4 / 67.8 at about half the latency. The piano rows match the pre-change baseline within noise (the new ensemble line splitting only changes multi-part scores). 8-note any-key queries are inherently ambiguous at this size: top-1~ shows the exact melody is found, but other songs share it.
+

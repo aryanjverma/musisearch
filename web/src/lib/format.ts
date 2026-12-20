@@ -11,10 +11,26 @@ function staffName(staff: number): string {
  * Where in the score a line comes from, e.g. "Right hand (staff 1) · top line", "Left hand (staff 2) · bass",
  * "Voice 2", "Track 3 · top line".
  */
+/** A part name worth showing: not an auto id like "P1" and not the piano itself (its staves say more). */
+function instrumentPart(part: string | null): string | null {
+  if (!part || /^P\d+$/i.test(part) || /piano|klavier|pianoforte|right hand|left hand/i.test(part)) return null
+  return part
+}
+
 export function lineLabel(line: LineInfo): string {
-  const where = line.staff !== null ? staffName(line.staff) : line.track !== null ? `Track ${line.track}` : null
+  const inst = instrumentPart(line.part)
+  const where = inst
+    ? line.staff !== null && line.staff > 1
+      ? `${inst} (staff ${line.staff})`
+      : inst
+    : line.staff !== null
+      ? staffName(line.staff)
+      : line.track !== null
+        ? `Track ${line.track}`
+        : null
   switch (line.kind) {
     case 'skyline':
+      if (line.part === null && line.staff === null && line.track === null) return 'Top line · all instruments'
       return where ? `${where} · top line` : 'Top line'
     case 'bass':
       return where ? `${where} · bass` : 'Bass'
@@ -23,6 +39,14 @@ export function lineLabel(line: LineInfo): string {
       return where ? `${v} · ${where}` : v
     }
   }
+}
+
+/** "Solo piano", or the instrument families ("Strings, woodwinds"); empty when unknown. */
+export function instrumentLabel(instruments: string[] | undefined): string {
+  if (!instruments?.length) return ''
+  if (instruments.includes('solo piano')) return 'Solo piano'
+  const s = instruments.filter((i) => i !== 'other').join(', ')
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : ''
 }
 
 /** "m. 5–8", or "m. 5" for a one-measure span. Uses the score's own measure numbers when available. */

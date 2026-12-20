@@ -12,6 +12,7 @@ impl Filters {
             && self.keys.as_ref().is_none_or(Vec::is_empty)
             && self.time_signatures.as_ref().is_none_or(Vec::is_empty)
             && self.genres.as_ref().is_none_or(Vec::is_empty)
+            && self.instruments.as_ref().is_none_or(Vec::is_empty)
     }
 }
 
@@ -49,6 +50,15 @@ pub fn song_passes(song: &Song, f: &Filters) -> bool {
             return false;
         }
     }
+    if let Some(is) = f.instruments.as_ref().filter(|i| !i.is_empty()) {
+        let hit = is.iter().any(|i| {
+            let i = i.trim().to_lowercase();
+            song.meta.instruments.contains(&i)
+        });
+        if !hit {
+            return false;
+        }
+    }
     true
 }
 
@@ -65,6 +75,7 @@ mod tests {
                 title: "S".into(),
                 composer: None,
                 genres: genres.iter().map(|s| s.to_string()).collect(),
+                instruments: vec!["piano".into(), "solo piano".into()],
             },
             format: Format::Midi,
             path: "s.mid".into(),
@@ -144,5 +155,15 @@ mod tests {
             ..Default::default()
         };
         assert!(song_passes(&none, &f));
+        let f = Filters {
+            instruments: Some(vec!["Strings".into(), "solo piano".into()]),
+            ..Default::default()
+        };
+        assert!(!f.is_empty() && song_passes(&s, &f));
+        let f = Filters {
+            instruments: Some(vec!["strings".into()]),
+            ..Default::default()
+        };
+        assert!(!song_passes(&s, &f));
     }
 }

@@ -5,7 +5,8 @@ export function activeFilterCount(f: Filters): number {
     (f.tempoMin !== undefined || f.tempoMax !== undefined ? 1 : 0) +
     (f.keys?.length ?? 0) +
     (f.timeSignatures?.length ?? 0) +
-    (f.genres?.length ?? 0)
+    (f.genres?.length ?? 0) +
+    (f.instruments?.length ?? 0)
   )
 }
 
@@ -17,5 +18,6 @@ export function cleanFilters(f: Filters): Filters | undefined {
   if (f.keys?.length) out.keys = f.keys
   if (f.timeSignatures?.length) out.timeSignatures = f.timeSignatures
   if (f.genres?.length) out.genres = f.genres
+  if (f.instruments?.length) out.instruments = f.instruments
   return Object.keys(out).length ? out : undefined
 }

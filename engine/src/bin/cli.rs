@@ -8,7 +8,7 @@
 //!     [--source any|melody|top] [--min-distinct N]
 //!   top1/top10 = the source song ranked 1st / in the top 10; top1~/top10~ also accept a hit
 //!   whose matched passage is the identical melody in another score (duplicates, arrangements).
-//! musisearch import-pdmx --csv <PDMX.csv> --mxl-root <DIR> --out <DIR> [--limit N] [--allow-keyboard]
+//! musisearch import-pdmx --csv <PDMX.csv> --mxl-root <DIR> --out <DIR> [--limit N] [--allow-keyboard] [--all-instruments] [--no-content-dedup]
 
 use musisearch_engine::api::types;
 use musisearch_engine::ingest::pdmx::{PdmxImportOptions, import_pdmx};
@@ -16,7 +16,7 @@ use musisearch_engine::search::{Filters, QueryNote};
 use musisearch_engine::{Catalog, CatalogLoadOptions, Mode, SearchOptions, SearchRequest, search};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: musisearch [--corpus DIR] [--index-file FILE] <index | build-index --out FILE | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute] [--source any|melody|top] [--min-distinct N] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N] [--allow-keyboard]>";
+const USAGE: &str = "usage: musisearch [--corpus DIR] [--index-file FILE] <index | build-index --out FILE | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--instrument i] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute] [--source any|melody|top] [--min-distinct N] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N] [--allow-keyboard] [--all-instruments] [--no-content-dedup]>";
 
 /// Tiny deterministic PRNG (xorshift64*), so benchmarks are reproducible without extra deps.
 struct Rng(u64);
@@ -424,6 +424,8 @@ fn run_import_pdmx(args: &[String]) -> anyhow::Result<()> {
     let mut out: Option<PathBuf> = None;
     let mut limit: Option<usize> = None;
     let mut allow_keyboard = false;
+    let mut all_instruments = false;
+    let mut content_dedup = true;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -438,6 +440,8 @@ fn run_import_pdmx(args: &[String]) -> anyhow::Result<()> {
                 );
             }
             "--allow-keyboard" => allow_keyboard = true,
+            "--all-instruments" => all_instruments = true,
+            "--no-content-dedup" => content_dedup = false,
             other => anyhow::bail!("unknown argument '{other}'\n{USAGE}"),
         }
     }
@@ -447,6 +451,8 @@ fn run_import_pdmx(args: &[String]) -> anyhow::Result<()> {
         out: out.ok_or_else(|| anyhow::anyhow!("--out is required"))?,
         limit,
         allow_keyboard,
+        all_instruments,
+        content_dedup,
     })?;
     stats.print_summary();
     Ok(())
@@ -626,6 +632,7 @@ fn main() -> anyhow::Result<()> {
             let mut mode = Mode::Any;
             let mut notes = None;
             let mut genres = vec![];
+            let mut instruments = vec![];
             let mut limit = 10;
             let mut json = false;
             let mut it = args.iter().skip(1);
@@ -645,6 +652,7 @@ fn main() -> anyhow::Result<()> {
                         )?)
                     }
                     "--genre" => genres.push(it.next().cloned().unwrap_or_default()),
+                    "--instrument" => instruments.push(it.next().cloned().unwrap_or_default()),
                     "--limit" => limit = it.next().and_then(|x| x.parse().ok()).unwrap_or(10),
                     "--json" => json = true,
                     other => anyhow::bail!("unknown argument {other}\n{USAGE}"),
@@ -655,6 +663,7 @@ fn main() -> anyhow::Result<()> {
                 mode,
                 filters: Some(Filters {
                     genres: Some(genres),
+                    instruments: Some(instruments),
                     ..Default::default()
                 }),
                 limit: Some(limit),

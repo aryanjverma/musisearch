@@ -75,6 +75,12 @@ export function FiltersPanel({ facets, error, filters, onChange }: Props) {
               </fieldset>
 
               <ChipGroup
+                legend="Instruments"
+                items={instrumentItems(facets.instruments ?? [])}
+                isOn={(i: string) => !!filters.instruments?.includes(i)}
+                onToggle={(i) => onChange({ ...filters, instruments: toggle(filters.instruments, i, (a, b) => a === b) })}
+              />
+              <ChipGroup
                 legend="Key signature"
                 items={facets.keys.map((k) => ({ value: k.key, label: k.name, count: k.count }))}
                 isOn={(k: KeySig) => !!filters.keys?.some((x) => sameKey(x, k))}
@@ -104,6 +110,14 @@ export function FiltersPanel({ facets, error, filters, onChange }: Props) {
       )}
     </section>
   )
+}
+
+/** "solo piano" first (the classic use), then families by count; capitalized labels. */
+function instrumentItems(facet: { name: string; count: number }[]) {
+  const rank = (n: string) => (n === 'solo piano' ? 0 : 1)
+  return [...facet]
+    .sort((a, b) => rank(a.name) - rank(b.name) || b.count - a.count)
+    .map((i) => ({ value: i.name, label: i.name.charAt(0).toUpperCase() + i.name.slice(1), count: i.count }))
 }
 
 function ChipGroup<T>({

@@ -25,11 +25,13 @@ TimeoutStartSec=600
 TimeoutStopSec=30
 KillSignal=SIGTERM
 
-# Memory: ~1 GB steady, ~1.6 GB peak while loading the snapshot.
-# If the snapshot is missing or stale the server rebuilds the index from the
-# corpus instead (~2.4 GB peak), so leave headroom for that.
-MemoryHigh=2500M
-MemoryMax=3G
+# Memory, all-instruments corpus (~70k songs, 3 GB snapshot): ~4.1 GB steady,
+# ~7.3 GB peak while loading the snapshot. (Solo-piano corpus: ~1 GB / ~1.6 GB;
+# lower these to 2500M / 3G for it.) A missing or stale snapshot makes the server
+# rebuild the index instead, which needs ~15 GB for the full corpus and will hit
+# this cap: keep the snapshot in sync with the corpus.
+MemoryHigh=8G
+MemoryMax=10G
 LimitNOFILE=65536
 
 # Hardening

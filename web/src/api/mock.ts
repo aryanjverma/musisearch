@@ -256,6 +256,7 @@ const catalog: CatSong[] = fixtures.map((f) => {
     title: f.title,
     composer: f.composer,
     genres: f.genres,
+    instruments: ['piano', 'solo piano'],
     format: f.format,
     fileName: f.fileName,
     fileUrl: `/api/songs/${f.id}/file`,
@@ -344,6 +345,10 @@ export function mockFacets(): Promise<FacetsResponse> {
   const tempos = songs.map((s) => s.tempoBpm).filter((t): t is number => t !== null)
   return delay({
     genres: count(songs.flatMap((s) => s.genres), (g) => g).map(({ item, count }) => ({ name: item, count })),
+    instruments: [
+      { name: 'piano', count: songs.length },
+      { name: 'solo piano', count: songs.length },
+    ],
     keys: count(songs.map((s) => s.key).filter((k): k is KeySig => k !== null), (k) => `${k.fifths}:${k.mode}`).map(
       ({ item, count }) => ({ key: item, name: keySigName(item), count }),
     ),
@@ -425,6 +430,7 @@ export async function mockSearch(req: SearchRequest, signal?: AbortSignal): Prom
     )
       continue
     if (f.genres?.length && !f.genres.some((g) => s.genres.some((x) => x.toLowerCase() === g.toLowerCase()))) continue
+    if (f.instruments?.length && !f.instruments.some((i) => i === 'piano' || i === 'solo piano')) continue
 
     const hits: SearchResult[] = []
     for (const line of song.lines) {

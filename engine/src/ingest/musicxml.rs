@@ -20,6 +20,7 @@ struct NoteBuilder {
     tie_stop: bool,
     voice: Option<String>,
     staff: Option<u8>,
+    lyric: bool,
 }
 
 /// Metadata extracted from a MusicXML `<part-list>` and part `<attributes><staves>`.
@@ -57,6 +58,10 @@ struct PartState {
     ordinal: u32,
     last_onset: f64,
     staves: u8,
+    /// Written-to-sounding offset in semitones from `<transpose>` (concert pitch = written + this).
+    transpose: i32,
+    /// Percussion part (MIDI channel 10 or percussion clef): notes are skipped.
+    percussion: bool,
     /// (pitch, staff, voice) -> index into notes for an open tie.
     open_ties: FxHashMap<(u8, u8, String), usize>,
 }
@@ -102,6 +107,30 @@ struct Parser {
     sound_tempo: Option<f32>,
     // inside a <backup>/<forward> waiting for its duration
     move_duration: Option<f64>,
+    // pending <transpose>
+    tr_chromatic: f64,
+    tr_octave: i32,
+    /// Part whose `<key>` became the score key, and that part's initial transposition.
+    key_part: Option<u16>,
+    key_part_transpose: Option<i32>,
+}
+
+/// Change in key-signature fifths when transposing by `semitones` (e.g. -2 → -2, -9 → -3).
+fn transpose_fifths(semitones: i32) -> i8 {
+    let f = (semitones.rem_euclid(12) * 7).rem_euclid(12);
+    (if f > 6 { f - 12 } else { f }) as i8
+}
+
+/// Shift a key signature by `semitones`, keeping it within -7..=7 (prefers fewer accidentals).
+fn transpose_key_fifths(fifths: i8, semitones: i32) -> i8 {
+    let mut f = fifths as i32 + transpose_fifths(semitones) as i32;
+    // Enharmonic respelling: C# (7) -> Db (-5), Cb (-7) -> B (5), and anything beyond.
+    if f > 6 {
+        f -= 12;
+    } else if f < -6 {
+        f += 12;
+    }
+    f as i8
 }
 
 fn decode(bytes: &[u8]) -> Cow<'_, str> {
@@ -232,6 +261,13 @@ pub fn parse_musicxml_with_parts(
         .take()
         .ok_or_else(|| IngestError::Xml("no <score-partwise> root".into()))?;
     score.tempo = p.sound_tempo.or(p.metronome_tempo);
+    // A transposing first part (Bb clarinet, horn in F...) writes its key signature at written
+    // pitch; notes are stored at concert pitch, so the key must be too.
+    if let (Some(k), Some(t)) = (score.key.as_mut(), p.key_part_transpose)
+        && t != 0
+    {
+        k.fifths = transpose_key_fifths(k.fifths, t);
+    }
     score.title = p.work_title.clone().or_else(|| p.movement_title.clone());
     if score.measure_labels.len() < score.measure_count as usize {
         for i in score.measure_labels.len()..score.measure_count as usize {
@@ -320,12 +356,28 @@ impl Parser {
                     .cloned()
                     .or_else(|| (!id.is_empty()).then_some(id.clone()));
                 let index = score.parts.len() as u16;
-                score.parts.push(PartInfo { name, track: None });
+                let sp = self.score_parts.get(&id);
+                let instrument = sp.and_then(|sp| sp.instrument_names.first().cloned());
+                let program = sp
+                    .and_then(|sp| sp.midi_programs.first())
+                    .and_then(|&p| u8::try_from(p.saturating_sub(1)).ok())
+                    .filter(|p| *p < 128);
+                let percussion = sp.is_some_and(|sp| sp.midi_channels.contains(&10));
+                score.parts.push(PartInfo {
+                    name,
+                    track: None,
+                    instrument,
+                    program,
+                    staves: 1,
+                    notes: 0,
+                    lyric_notes: 0,
+                });
                 self.part = Some(PartState {
                     index,
                     id,
                     divisions: 1.0,
                     staves: 1,
+                    percussion,
                     ..Default::default()
                 });
             }
@@ -349,6 +401,15 @@ impl Parser {
                     duration: 0.0,
                     ..Default::default()
                 })
+            }
+            "lyric" => {
+                if let Some(n) = self.note.as_mut() {
+                    n.lyric = true;
+                }
+            }
+            "transpose" => {
+                self.tr_chromatic = 0.0;
+                self.tr_octave = 0;
             }
             "chord" | "grace" | "cue" | "rest" => {
                 if let Some(n) = self.note.as_mut() {
@@ -473,6 +534,34 @@ impl Parser {
                     ps.divisions = d;
                 }
             }
+            "chromatic" if parent == Some("transpose") => {
+                self.tr_chromatic = t.parse().unwrap_or(0.0);
+            }
+            "octave-change" if parent == Some("transpose") => {
+                self.tr_octave = t.parse().unwrap_or(0);
+            }
+            "transpose" => {
+                let semis = self.tr_chromatic.round() as i32 + 12 * self.tr_octave;
+                if let Some(ps) = self.part.as_mut() {
+                    ps.transpose = semis;
+                    let fresh = self
+                        .score
+                        .as_ref()
+                        .and_then(|s| s.parts.get(ps.index as usize))
+                        .is_some_and(|pi| pi.notes == 0);
+                    if self.key_part == Some(ps.index) && self.key_part_transpose.is_none() && fresh
+                    {
+                        self.key_part_transpose = Some(semis);
+                    }
+                }
+            }
+            "sign" if parent == Some("clef") => {
+                if t.eq_ignore_ascii_case("percussion")
+                    && let Some(ps) = self.part.as_mut()
+                {
+                    ps.percussion = true;
+                }
+            }
             "fifths" => self.key_fifths = t.parse::<i8>().ok(),
             "mode" if parent == Some("key") => {
                 self.key_mode = match t {
@@ -484,11 +573,18 @@ impl Parser {
             "key" => {
                 if let (Some(s), Some(f)) = (self.score.as_mut(), self.key_fifths)
                     && s.key.is_none()
+                    && !self.part.as_ref().is_some_and(|ps| ps.percussion)
                 {
                     s.key = Some(KeySig {
                         fifths: f,
                         mode: self.key_mode,
                     });
+                    if let Some(ps) = self.part.as_ref() {
+                        self.key_part = Some(ps.index);
+                        if ps.transpose != 0 {
+                            self.key_part_transpose = Some(ps.transpose);
+                        }
+                    }
                 }
             }
             "beats" if parent == Some("time") => {
@@ -586,6 +682,13 @@ impl Parser {
             }
             "part" => {
                 if let Some(ps) = self.part.take() {
+                    if let Some(pi) = self
+                        .score
+                        .as_mut()
+                        .and_then(|s| s.parts.get_mut(ps.index as usize))
+                    {
+                        pi.staves = ps.staves.max(1);
+                    }
                     self.part_staves.push((ps.id, ps.staves.max(1)));
                 }
             }
@@ -611,7 +714,7 @@ impl Parser {
             ps.advance(dur);
             o
         };
-        if n.rest {
+        if n.rest || ps.percussion {
             return;
         }
         let (Some(step), Some(octave)) = (n.step, n.octave) else {
@@ -620,7 +723,7 @@ impl Parser {
         let Some(semi) = step_semitone(step) else {
             return;
         };
-        let midi = (octave + 1) * 12 + semi + n.alter.round() as i32;
+        let midi = (octave + 1) * 12 + semi + n.alter.round() as i32 + ps.transpose;
         if !(0..=127).contains(&midi) {
             return;
         }
@@ -637,6 +740,10 @@ impl Parser {
                 ps.open_ties.remove(&key);
             }
             return;
+        }
+        if let Some(pi) = score.parts.get_mut(ps.index as usize) {
+            pi.notes += 1;
+            pi.lyric_notes += u32::from(n.lyric);
         }
         score.notes.push(RawNote {
             pitch,
@@ -816,5 +923,64 @@ Piano</part-name>
         assert_eq!(p.midi_channels, vec![1]);
         assert_eq!(p.midi_programs, vec![1]);
         assert_eq!(p.staves, 2);
+    }
+
+    #[test]
+    fn transposing_parts_are_stored_at_concert_pitch() {
+        // Bb clarinet: written D5 major scale start sounds C5; key D major (2) -> C major (0).
+        let part_list = r#"<score-part id="P1"><part-name>Clarinet in Bb</part-name></score-part>"#;
+        let parts = format!(
+            r#"<part id="P1"><measure number="1">
+              <attributes><divisions>1</divisions><key><fifths>2</fifths><mode>major</mode></key>
+                <transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>
+              {}{}</measure></part>"#,
+            note("D", 5, 1, "<lyric><text>la</text></lyric>"),
+            note("E", 5, 1, "")
+        );
+        let s = parse_musicxml(doc(&parts, part_list).as_bytes()).unwrap();
+        assert_eq!(
+            s.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(),
+            vec![72, 74]
+        );
+        assert_eq!(s.key.unwrap().fifths, 0);
+        assert_eq!(s.parts[0].notes, 2);
+        assert_eq!(s.parts[0].lyric_notes, 1);
+
+        // Horn in F, an octave-change too (sounds a fifth + octave lower: -7 - 12).
+        let parts = format!(
+            r#"<part id="P1"><measure number="1">
+              <attributes><divisions>1</divisions><key><fifths>0</fifths></key>
+                <transpose><chromatic>-7</chromatic><octave-change>-1</octave-change></transpose></attributes>
+              {}</measure></part>"#,
+            note("C", 5, 1, "")
+        );
+        let s = parse_musicxml(doc(&parts, part_list).as_bytes()).unwrap();
+        assert_eq!(s.notes[0].pitch, 72 - 19);
+        assert_eq!(s.key.unwrap().fifths, -1); // F major
+    }
+
+    #[test]
+    fn key_fifths_transposition_wraps_enharmonically() {
+        assert_eq!(transpose_key_fifths(0, -2), -2);
+        assert_eq!(transpose_key_fifths(3, -9), 0); // Eb alto sax: written A -> concert C
+        assert_eq!(transpose_key_fifths(5, 2), -5); // B up a tone = C# (7) -> Db (-5)
+        assert_eq!(transpose_key_fifths(0, 12), 0);
+    }
+
+    #[test]
+    fn percussion_parts_are_skipped() {
+        let part_list = r#"<score-part id="P1"><part-name>Drumset</part-name>
+            <midi-instrument id="P1-I1"><midi-channel>10</midi-channel></midi-instrument></score-part>
+            <score-part id="P2"><part-name>Flute</part-name></score-part>"#;
+        let parts = format!(
+            r#"<part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes>{d}{d}</measure></part>
+               <part id="P2"><measure number="1"><attributes><divisions>1</divisions></attributes>{f}</measure></part>"#,
+            d = note("C", 4, 1, ""),
+            f = note("G", 5, 1, "")
+        );
+        let s = parse_musicxml(doc(&parts, part_list).as_bytes()).unwrap();
+        assert_eq!(s.notes.len(), 1);
+        assert_eq!(s.notes[0].pitch, 79);
+        assert_eq!(s.parts[0].notes, 0);
     }
 }

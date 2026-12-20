@@ -1,5 +1,6 @@
 //! Corpus ingestion: MusicXML / MXL / MIDI parsing and line splitting.
 
+pub mod instruments;
 pub mod lines;
 pub mod meta;
 pub mod midi;
@@ -48,12 +49,22 @@ pub struct RawNote {
     pub voice: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PartInfo {
     /// MusicXML part id / part name, or MIDI track name.
     pub name: Option<String>,
     /// MIDI track (or channel for format-0) number.
     pub track: Option<u16>,
+    /// MusicXML `<score-instrument>` name, if any.
+    pub instrument: Option<String>,
+    /// 0-based General MIDI program, if known.
+    pub program: Option<u8>,
+    /// Staves in this part (MusicXML; 1 for MIDI).
+    pub staves: u8,
+    /// Pitched notes kept for this part (percussion parts keep none).
+    pub notes: u32,
+    /// Of those, notes that carry a lyric syllable.
+    pub lyric_notes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]

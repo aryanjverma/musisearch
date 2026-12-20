@@ -44,6 +44,9 @@ pub struct Filters {
     pub time_signatures: Option<Vec<TimeSig>>,
     #[serde(default)]
     pub genres: Option<Vec<String>>,
+    /// Instrument families; a song passes if it has any of them.
+    #[serde(default)]
+    pub instruments: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

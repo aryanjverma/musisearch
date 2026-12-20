@@ -136,6 +136,8 @@ cargo run --release --bin musisearch -- import-pdmx \
 cargo run --release --bin musisearch-server -- --corpus ../pdmx-piano-all --port 8080
 ```
 
+Add `--all-instruments` to keep every instrumentation instead of solo piano (~70k songs; see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md#10-all-instruments-corpus)). Either way the importer keeps **one arrangement per song**: scores whose melodies overlap heavily (and whose titles match, or whose content is near-identical) are merged, keeping the most popular, and every merge is listed in `<out>/dedup-report.tsv` (`--no-content-dedup` turns this off). Search results can be filtered by instrument family (`solo piano`, `piano`, `voice`, `strings`, `woodwinds`, `brass`, `guitar`, `keyboard`, `percussion`, `other`).
+
 Pass `--limit 1000` (or `10000`) to build a smaller subset. The importer hard-links `.mxl` files when on the same filesystem (falling back to copying) and writes `<stem>.meta.json` sidecars with `title`, `composer`, and lowercase `genres`. Corpus loading walks subdirectories recursively and derives unique, stable song IDs from relative paths when stems collide.
 
 See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for scale benchmarks at 1k, 10k, and 39,063 songs (24.4M notes).

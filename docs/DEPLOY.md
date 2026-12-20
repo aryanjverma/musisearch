@@ -7,11 +7,18 @@ browser ──► Vercel (static web/dist)                      https://musisear
    │
    └──────► Caddy (HTTPS, Let's Encrypt) on an Oracle VM   https://musisearch.duckdns.org
               └──► musisearch-server on 127.0.0.1:8080
-                     ├─ /srv/musisearch/data/corpus/       (~39k .mxl + .meta.json)
-                     └─ /srv/musisearch/data/index.msidx   (~650 MB snapshot)
+                     ├─ /srv/musisearch/data/corpus/       (~70k .mxl + .meta.json, 1.2 GB)
+                     └─ /srv/musisearch/data/index.msidx   (~3 GB snapshot)
 ```
 
-The server uses about **1 GB of RAM steady** and **~1.6 GB at peak** while it loads the snapshot (about 4 s). If the snapshot is missing or stale it rebuilds the index from the corpus instead (~2.4 GB peak, a minute or more) and rewrites the snapshot.
+Two corpora are supported (step 1):
+
+| Corpus | Songs | Snapshot | RAM steady / peak at load | Index build peak |
+|---|---|---|---|---|
+| All instruments (`--all-instruments`) | ~70k | ~3 GB | ~4.1 GB / ~7.3 GB (load ~16 s) | ~15 GB |
+| Solo piano (default) | ~16k | ~650 MB | ~1 GB / ~1.6 GB (load ~4 s) | ~3.3 GB |
+
+If the snapshot is missing or stale the server rebuilds the index from the corpus instead and rewrites the snapshot. For the all-instruments corpus that needs ~15 GB, more than the 12 GB VM, so **build the all-instruments snapshot on a bigger machine (option B)** and keep it in sync with the corpus.
 
 Deployment files are in [`deploy/`](../deploy):
 
@@ -41,7 +48,7 @@ Server configuration (flag / env):
 
 The corpus and snapshot live **outside the repo**. Never commit them (`*.msidx` is already in `.gitignore`).
 
-The simplest path is building everything **on the VM** after step 2. The A1 VM has plenty of cores and disk, and Zenodo downloads are fast from a datacenter. If you already have a corpus on your laptop, use option B.
+For the **solo piano** corpus the simplest path is building everything **on the VM** after step 2 (option A). For the **all-instruments** corpus, build the snapshot on a machine with 16 GB+ RAM and copy it over (option B); the VM can still run the import itself if you prefer, but not `build-index`.
 
 ### Option A: build on the VM (recommended)
 
@@ -54,12 +61,14 @@ curl -L -o PDMX.csv   'https://zenodo.org/records/15571083/files/PDMX.csv?downlo
 curl -L -o mxl.tar.gz 'https://zenodo.org/records/15571083/files/mxl.tar.gz?download=1'
 tar -xzf mxl.tar.gz
 
-# Keep deduplicated, no-license-conflict, 1–2 track solo piano scores.
-# Same filesystem as ~/pdmx, so files are hard-linked (no extra disk).
+# Keep no-license-conflict scores from PDMX's deduplicated subset, then one arrangement per
+# song (melody fingerprint + title; the most popular arrangement wins, merges are listed in
+# corpus/dedup-report.tsv). Default: 1–2 track solo piano only. Add --all-instruments for
+# every instrumentation (~70k songs). Same filesystem as ~/pdmx, so files are hard-linked.
 musisearch import-pdmx --csv ~/pdmx/PDMX.csv --mxl-root ~/pdmx/mxl \
   --out /srv/musisearch/data/corpus
 
-# Build the snapshot (~650 MB, ~2.4 GB RAM while building).
+# Build the snapshot (solo piano: ~650 MB, ~3.3 GB RAM while building).
 musisearch --corpus /srv/musisearch/data/corpus build-index \
   --out /srv/musisearch/data/index.msidx
 
@@ -74,8 +83,8 @@ For a quick first deploy add `--limit 1000` to `import-pdmx`. Once the corpus is
 Build locally (see the README's *Using PDMX* section), then copy both pieces. The snapshot records the corpus' file count, total size and **newest mtime**, so the copy must **preserve modification times**, or the server will treat the snapshot as stale and rebuild. `tar` and `rsync -a` preserve them; plain `scp` without `-p` does not.
 
 ```sh
-# on your laptop, from the folder that contains pdmx-piano-all/ and index.msidx
-tar -cf - pdmx-piano-all | ssh ubuntu@<VM_IP> 'tar -xf - -C /srv/musisearch/data && mv /srv/musisearch/data/pdmx-piano-all /srv/musisearch/data/corpus'
+# on your laptop, from the folder that contains the corpus (e.g. pdmx-all-v1/) and index.msidx
+tar -cf - pdmx-all-v1 | ssh ubuntu@<VM_IP> 'tar -xf - -C /srv/musisearch/data && mv /srv/musisearch/data/pdmx-all-v1 /srv/musisearch/data/corpus'
 scp -p index.msidx ubuntu@<VM_IP>:/srv/musisearch/data/index.msidx
 # then on the VM
 sudo chown -R musisearch:musisearch /srv/musisearch/data && sudo systemctl restart musisearch
@@ -274,8 +283,8 @@ If you add files from other sources, check each license before serving it. The s
 - The built site calls `localhost:8080`: `VITE_API_BASE` was not set at build time. Set it in Pages and redeploy.
 
 **Out of memory / restart loop.** `journalctl -u musisearch | grep -i -e oom -e killed`.
-- A stale or mismatched snapshot makes the server rebuild (~2.4 GB) on every start. Rebuild the snapshot with `build-index` (step 6).
-- `MemoryMax=3G` in the unit caps the service. Raise it with `sudo systemctl edit musisearch` if your corpus is larger. For very small VMs (1 GB), add swap: `sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile` (add it to `/etc/fstab` to keep it).
+- A stale or mismatched snapshot makes the server rebuild (~3.3 GB solo piano, ~15 GB all instruments) on every start. Rebuild the snapshot with `build-index` (step 6).
+- `MemoryMax=10G` in the unit caps the service (sized for the all-instruments corpus). Adjust it with `sudo systemctl edit musisearch`. For very small VMs (1 GB), add swap: `sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile` (add it to `/etc/fstab` to keep it).
 
 **"Out of capacity" creating the A1 instance.** See step 2: try other availability domains, a smaller shape, later times, or a Pay As You Go upgrade.
 

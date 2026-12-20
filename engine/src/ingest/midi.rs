@@ -179,6 +179,9 @@ pub fn parse_midi(bytes: &[u8]) -> Result<ParsedScore, IngestError> {
         parts.push(PartInfo {
             name,
             track: Some(track),
+            staves: 1,
+            notes: ns.len() as u32,
+            ..Default::default()
         });
         for (pitch, s, e) in ns {
             // Snap to a 1/24-quarter grid to absorb humanized timing.

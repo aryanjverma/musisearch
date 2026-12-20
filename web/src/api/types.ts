@@ -29,6 +29,8 @@ export interface SongSummary {
   title: string
   composer: string | null
   genres: string[]
+  /** Instrument families, e.g. ["piano", "solo piano"] or ["strings", "woodwinds"] */
+  instruments: string[]
   format: 'musicxml' | 'midi'
   fileName: string
   /** "/api/songs/{id}/file" */
@@ -115,6 +117,7 @@ export interface TimeSigFacet {
 
 export interface FacetsResponse {
   genres: NamedCount[]
+  instruments: NamedCount[]
   keys: KeyFacet[]
   timeSignatures: TimeSigFacet[]
   tempo: { min: number; max: number } | null
@@ -134,6 +137,8 @@ export interface Filters {
   keys?: KeySig[]
   timeSignatures?: TimeSig[]
   genres?: string[]
+  /** a song passes if it has any of these instrument families */
+  instruments?: string[]
 }
 
 export interface SearchRequest {

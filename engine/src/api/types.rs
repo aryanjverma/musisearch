@@ -60,6 +60,7 @@ pub struct SongSummary {
     pub title: String,
     pub composer: Option<String>,
     pub genres: Vec<String>,
+    pub instruments: Vec<String>,
     pub format: Format,
     pub file_name: String,
     pub file_url: String,
@@ -163,6 +164,7 @@ pub struct TempoRange {
 #[serde(rename_all = "camelCase")]
 pub struct FacetsDto {
     pub genres: Vec<NameCount>,
+    pub instruments: Vec<NameCount>,
     pub keys: Vec<KeyFacet>,
     pub time_signatures: Vec<TimeSigFacet>,
     pub tempo: Option<TempoRange>,
@@ -233,6 +235,7 @@ pub fn song_summary(s: &Song) -> SongSummary {
         title: s.meta.title.clone(),
         composer: s.meta.composer.clone(),
         genres: s.meta.genres.clone(),
+        instruments: s.meta.instruments.clone(),
         format: s.format,
         file_name: s.file_name(),
         file_url: format!("/api/songs/{}/file", s.id),
@@ -301,6 +304,14 @@ pub fn facets(cat: &Catalog) -> FacetsDto {
     FacetsDto {
         genres: f
             .genres
+            .iter()
+            .map(|(n, c)| NameCount {
+                name: n.clone(),
+                count: *c,
+            })
+            .collect(),
+        instruments: f
+            .instruments
             .iter()
             .map(|(n, c)| NameCount {
                 name: n.clone(),

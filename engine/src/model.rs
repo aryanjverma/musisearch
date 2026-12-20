@@ -94,6 +94,9 @@ pub struct SongMeta {
     pub composer: Option<String>,
     #[serde(default)]
     pub genres: Vec<String>,
+    /// Instrument families present (see `ingest::instruments`), e.g. ["piano", "solo piano"].
+    #[serde(default)]
+    pub instruments: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

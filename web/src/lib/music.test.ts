@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { durationQuarters, keySigName, measureQuarters, midiToName, quartersToSeconds, totalQuarters } from './music'
 import { decompose, notesToMusicXml } from './musicxml'
-import { lineLabel, measureRange, transpositionLabel } from './format'
+import { instrumentLabel, lineLabel, measureRange, transpositionLabel } from './format'
 import { sequenceToEvents } from '../hooks/usePlayback'
 
 describe('durations', () => {
@@ -63,6 +63,12 @@ describe('names and labels', () => {
     expect(lineLabel({ ...base, kind: 'skyline', staff: 1 })).toBe('Right hand (staff 1) · top line')
     expect(lineLabel({ ...base, kind: 'bass', staff: null })).toBe('Bass')
     expect(lineLabel({ ...base, kind: 'voice', staff: null, voice: '2' })).toBe('Voice 2')
+    expect(lineLabel({ ...base, part: 'Violin I', kind: 'skyline', staff: 1 })).toBe('Violin I · top line')
+    expect(lineLabel({ ...base, part: 'Piano', kind: 'skyline', staff: 2 })).toBe('Left hand (staff 2) · top line')
+    expect(lineLabel({ ...base, part: null, kind: 'skyline', staff: null })).toBe('Top line · all instruments')
+    expect(instrumentLabel(['piano', 'solo piano'])).toBe('Solo piano')
+    expect(instrumentLabel(['strings', 'woodwinds'])).toBe('Strings, woodwinds')
+    expect(instrumentLabel(['other'])).toBe('')
     expect(measureRange({ startMeasure: 5, endMeasure: 8, startBeat: 0, endBeat: 1, startMeasureLabel: '5', endMeasureLabel: '8' })).toBe('m. 5–8')
     expect(transpositionLabel(3)).toBe('+3 semitones')
     expect(transpositionLabel(-1)).toBe('−1 semitone')

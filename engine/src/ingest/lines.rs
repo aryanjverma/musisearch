@@ -1,6 +1,6 @@
 //! Splitting a parsed score into monophonic lines (skyline / bass / voice).
 
-use super::{ParsedScore, RawNote};
+use super::{ParsedScore, PartInfo, RawNote};
 use crate::config::MIN_LINE_NOTES;
 use crate::features;
 use crate::model::{Format, Line, LineKind, Note};
@@ -71,11 +71,106 @@ fn kind_rank(k: LineKind) -> u8 {
     }
 }
 
+/// Part-name words that mark the melody in an ensemble score.
+const MELODY_WORDS: &[&str] = &[
+    "melody", "melodie", "melodia", "lead", "solo", "voice", "vocal", "vocals", "vox", "soprano",
+    "sopran", "singer", "canto", "chant",
+];
+/// Part-name words that mark accompaniment (never picked as the melody by name or pitch).
+const ACCOMP_WORDS: &[&str] = &[
+    "bass",
+    "accomp",
+    "accompaniment",
+    "rhythm",
+    "chord",
+    "chords",
+    "pad",
+    "harmony",
+    "backing",
+    "left",
+    "lh",
+    "drum",
+    "drums",
+    "percussion",
+    "timpani",
+];
+
+fn name_words(p: &PartInfo) -> Vec<String> {
+    [p.name.as_deref(), p.instrument.as_deref()]
+        .into_iter()
+        .flatten()
+        .flat_map(|s| {
+            s.to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Pick the part that most likely carries the melody of a multi-part score:
+/// a part named like a melody/voice, else the part with the most lyrics, else the
+/// highest-pitched part among those that play a substantial share of the notes.
+/// `stats` holds (part, note count, mean pitch) for parts with enough notes.
+fn melody_part(score: &ParsedScore, stats: &[(u16, usize, f64)]) -> Option<u16> {
+    let info = |p: u16| score.parts.get(p as usize);
+    let words = |p: u16| info(p).map(name_words).unwrap_or_default();
+    let is_accomp = |p: u16| words(p).iter().any(|w| ACCOMP_WORDS.contains(&w.as_str()));
+    if let Some(&(p, ..)) = stats.iter().find(|&&(p, ..)| {
+        !is_accomp(p) && words(p).iter().any(|w| MELODY_WORDS.contains(&w.as_str()))
+    }) {
+        return Some(p);
+    }
+    let lyric = |p: u16| info(p).map_or(0, |i| i.lyric_notes as usize);
+    if let Some(&(p, n, _)) = stats.iter().max_by_key(|&&(p, ..)| lyric(p))
+        && lyric(p) >= 8
+        && lyric(p) * 4 >= n
+    {
+        return Some(p);
+    }
+    let max_n = stats.iter().map(|s| s.1).max()?;
+    let big: Vec<&(u16, usize, f64)> = stats.iter().filter(|s| s.1 * 10 >= max_n * 3).collect();
+    let pool: Vec<&&(u16, usize, f64)> = big.iter().filter(|s| !is_accomp(s.0)).collect();
+    let pool = if pool.is_empty() {
+        big.iter().collect()
+    } else {
+        pool
+    };
+    pool.into_iter()
+        .max_by(|a, b| a.2.total_cmp(&b.2).then(b.0.cmp(&a.0)))
+        .map(|s| s.0)
+}
+
 /// Split a score into monophonic lines. `id` and `song` are left as 0 for the caller to assign.
+///
+/// Per (part, staff): a skyline (highest note) and a bass line (lowest note); per multi-staff
+/// part: a cross-staff skyline; per (part, voice): a voice line. Multi-part MusicXML scores also
+/// get a skyline across all parts; their top line is the melody part (see [`melody_part`]) and,
+/// from three parts up, bass lines are kept only for multi-staff (keyboard) parts.
 pub fn split_lines(score: &ParsedScore) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     let part_name = |p: u16| score.parts.get(p as usize).and_then(|pi| pi.name.clone());
     let part_track = |p: u16| score.parts.get(p as usize).and_then(|pi| pi.track);
+
+    // Parts with enough notes to make a line: (part, notes, mean pitch).
+    let mut per_part: BTreeMap<u16, (usize, f64)> = BTreeMap::new();
+    for n in &score.notes {
+        let e = per_part.entry(n.part).or_default();
+        e.0 += 1;
+        e.1 += n.pitch as f64;
+    }
+    let active: Vec<(u16, usize, f64)> = per_part
+        .into_iter()
+        .filter(|(_, (n, _))| *n >= MIN_LINE_NOTES)
+        .map(|(p, (n, sum))| (p, n, sum / n as f64))
+        .collect();
+    let ensemble = score.format == Format::Musicxml && active.len() >= 2;
+    let melody = if ensemble {
+        melody_part(score, &active)
+    } else {
+        None
+    };
 
     // Skyline + bass per (part, staff) — for MIDI the part is the track.
     let mut by_staff: BTreeMap<(u16, u8), Vec<&RawNote>> = BTreeMap::new();
@@ -86,6 +181,8 @@ pub fn split_lines(score: &ParsedScore) -> Vec<Line> {
             .push(n);
     }
     let mut top_candidate: Option<(usize, f64)> = None; // MIDI: (line index, mean pitch)
+    let staves_of = |part: u16| by_staff.keys().filter(|(p, _)| *p == part).count();
+    let first_staff = |part: u16| by_staff.keys().find(|(p, _)| *p == part).map(|k| k.1);
     for (&(part, staff), ns) in &by_staff {
         let staff_opt = (score.format == Format::Musicxml).then_some(staff);
         let sky = collapse(ns, true);
@@ -100,7 +197,11 @@ pub fn split_lines(score: &ParsedScore) -> Vec<Line> {
         );
         match score.format {
             Format::Musicxml => {
-                if part == 0 && staff == 1 {
+                let is_top = match melody {
+                    Some(m) => part == m && Some(staff) == first_staff(m),
+                    None => part == 0 && staff == 1,
+                };
+                if is_top {
                     let mut l = sky_line;
                     l.is_top = true;
                     lines.push(l);
@@ -116,17 +217,32 @@ pub fn split_lines(score: &ParsedScore) -> Vec<Line> {
                 lines.push(sky_line);
             }
         }
-        lines.push(make_line(
-            LineKind::Bass,
-            part_name(part),
-            staff_opt,
-            None,
-            part_track(part),
-            bass,
-        ));
+        if !(ensemble && active.len() >= 3 && staves_of(part) < 2) {
+            lines.push(make_line(
+                LineKind::Bass,
+                part_name(part),
+                staff_opt,
+                None,
+                part_track(part),
+                bass,
+            ));
+        }
     }
     if let Some((i, _)) = top_candidate {
         lines[i].is_top = true;
+    }
+
+    // Skyline across the whole ensemble (melodies handed between instruments).
+    if ensemble {
+        let all: Vec<&RawNote> = score.notes.iter().collect();
+        lines.push(make_line(
+            LineKind::Skyline,
+            None,
+            None,
+            None,
+            None,
+            collapse(&all, true),
+        ));
     }
 
     // Cross-staff skyline per multi-staff MusicXML part (melodies that move between hands).
@@ -210,7 +326,6 @@ fn same_notes(a: &[Note], b: &[Note]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ingest::PartInfo;
 
     fn rn(pitch: u8, onset: f64, part: u16, staff: u8, voice: &str) -> RawNote {
         RawNote {
@@ -232,7 +347,7 @@ mod tests {
             composer: None,
             parts: vec![PartInfo {
                 name: Some("P1".into()),
-                track: None,
+                ..Default::default()
             }],
             notes,
             key: None,
@@ -323,10 +438,12 @@ mod tests {
             PartInfo {
                 name: Some("Bass".into()),
                 track: Some(1),
+                ..Default::default()
             },
             PartInfo {
                 name: Some("Melody".into()),
                 track: Some(2),
+                ..Default::default()
             },
         ];
         let lines = split_lines(&s);
@@ -334,5 +451,78 @@ mod tests {
         assert_eq!(top.len(), 1);
         assert_eq!(top[0].track, Some(2));
         assert_eq!(top[0].part.as_deref(), Some("Melody"));
+    }
+
+    fn ensemble(parts: &[(&str, u32)], notes: Vec<RawNote>) -> ParsedScore {
+        let mut s = score(notes, Format::Musicxml);
+        s.parts = parts
+            .iter()
+            .map(|&(n, lyrics)| PartInfo {
+                name: Some(n.into()),
+                staves: 1,
+                lyric_notes: lyrics,
+                ..Default::default()
+            })
+            .collect();
+        s
+    }
+
+    /// Part `part` plays `pitches` one per beat on staff 1.
+    fn run(part: u16, pitches: &[u8]) -> Vec<RawNote> {
+        pitches
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| rn(p, i as f64, part, 1, "1"))
+            .collect()
+    }
+
+    fn top_part(lines: &[Line]) -> Option<String> {
+        let tops: Vec<&Line> = lines.iter().filter(|l| l.is_top).collect();
+        assert_eq!(tops.len(), 1);
+        tops[0].part.clone()
+    }
+
+    #[test]
+    fn ensemble_melody_part_by_name_then_lyrics_then_pitch() {
+        let flute = [84, 86, 88, 89, 91, 89];
+        let tune = [60, 62, 64, 65, 67, 65, 64, 62, 60, 62];
+        let bass = [36, 38, 40, 41, 43, 41];
+
+        // A part named like a melody wins even when another part is higher.
+        let notes = [run(0, &flute), run(1, &tune), run(2, &bass)].concat();
+        let s = ensemble(
+            &[("Flute", 0), ("Lead Vocal", 0), ("Bass", 0)],
+            notes.clone(),
+        );
+        assert_eq!(top_part(&split_lines(&s)).as_deref(), Some("Lead Vocal"));
+
+        // Lyrics come next.
+        let s = ensemble(&[("Flute", 0), ("Tenor", 10), ("Bass", 0)], notes.clone());
+        assert_eq!(top_part(&split_lines(&s)).as_deref(), Some("Tenor"));
+
+        // Otherwise the highest busy part.
+        let s = ensemble(&[("Flute", 0), ("Clarinet", 0), ("Bass", 0)], notes);
+        let lines = split_lines(&s);
+        assert_eq!(top_part(&lines).as_deref(), Some("Flute"));
+
+        // 3+ single-staff parts: no per-part bass lines, plus one skyline across all parts.
+        assert!(lines.iter().all(|l| l.kind != LineKind::Bass));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.kind == LineKind::Skyline && l.part.is_none() && l.staff.is_none())
+        );
+    }
+
+    #[test]
+    fn accompaniment_is_not_the_melody_even_if_high() {
+        // A busy high "Chords" part loses to a quieter real melody.
+        let notes = [
+            run(0, &[90, 91, 92, 93, 94, 95, 96, 97, 98, 99]),
+            run(1, &[60, 62, 64, 65, 67, 65, 64, 62]),
+        ]
+        .concat();
+        let s = ensemble(&[("Chords", 0), ("Violin", 0)], notes);
+        assert_eq!(top_part(&split_lines(&s)).as_deref(), Some("Violin"));
     }
 }

@@ -1,6 +1,6 @@
 import type { Mode, SearchResult } from '../../api/types'
 import type { Playback } from '../../hooks/usePlayback'
-import { lineLabel, measureRange, songMetaBits, transpositionLabel } from '../../lib/format'
+import { instrumentLabel, lineLabel, measureRange, songMetaBits, transpositionLabel } from '../../lib/format'
 import { PianoRollExcerpt } from './PianoRoll'
 import { ScoreBar } from './ScoreBar'
 import { ScoreExcerpt } from './ScoreExcerpt'
@@ -63,6 +63,7 @@ export function ResultCard({ result, mode, playback }: Props) {
             {result.repeats.length > 3 ? `, +${result.repeats.length - 3} more` : ''})
           </span>
         )}
+        {instrumentLabel(song.instruments) && <span className="sep">{instrumentLabel(song.instruments)}</span>}
         {song.genres.length > 0 && <span className="sep">{song.genres.join(', ')}</span>}
         <span className="sep">{song.format === 'musicxml' ? 'MusicXML' : 'MIDI'}</span>
       </div>

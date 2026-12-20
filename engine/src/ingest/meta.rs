@@ -35,5 +35,6 @@ pub fn load_meta(path: &Path, stem: &str, score: &ParsedScore) -> SongMeta {
             .map(|g| g.trim().to_lowercase())
             .filter(|g| !g.is_empty())
             .collect(),
+        instruments: super::instruments::score_families(score),
     }
 }

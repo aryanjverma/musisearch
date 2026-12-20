@@ -1,6 +1,17 @@
 //! Candidate generation by n-gram diagonal voting (DESIGN §3 Candidates).
 
-use crate::config::{DIAG_SPREAD, MAX_CANDIDATES, MAX_GRAM_POSTINGS, MIN_ACTIVE_GRAMS};
+use crate::config::{
+    CANDIDATE_SCALE_POSTINGS, DIAG_SPREAD, MAX_CANDIDATES, MAX_GRAM_POSTINGS, MIN_ACTIVE_GRAMS,
+};
+
+/// Multiply a candidate limit by the index's size relative to `CANDIDATE_SCALE_POSTINGS`
+/// (never below 1x).
+pub fn scale(index: &NgramIndex, limit: usize) -> usize {
+    // Linear, not sqrt: on the 70k-song corpus sqrt scaling halved latency but cost ~9 points
+    // of top-1 on 12-note queries with a wrong note.
+    let f = (index.posting_count() as f64 / CANDIDATE_SCALE_POSTINGS as f64).max(1.0);
+    (limit as f64 * f).round() as usize
+}
 use crate::index::{NgramIndex, abs_key, ival_key};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -88,8 +99,10 @@ pub fn vote_filtered(
         return Vec::new();
     }
     lists.sort_unstable_by_key(|(_, p)| p.len());
+    let max_postings = scale(index, MAX_GRAM_POSTINGS);
+    let max_candidates = scale(index, MAX_CANDIDATES);
     let mut active_len = lists.len();
-    while active_len > MIN_ACTIVE_GRAMS && lists[active_len - 1].1.len() > MAX_GRAM_POSTINGS {
+    while active_len > MIN_ACTIVE_GRAMS && lists[active_len - 1].1.len() > max_postings {
         active_len -= 1;
     }
     lists.truncate(active_len);
@@ -124,7 +137,7 @@ pub fn vote_filtered(
     raw.sort_unstable();
 
     let radius = ((qlen / 2) as i32).max(DIAG_SPREAD);
-    let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(MAX_CANDIDATES + 1);
+    let mut heap: BinaryHeap<HeapItem> = BinaryHeap::with_capacity(max_candidates + 1);
     let mut rle: Vec<(i32, u32)> = Vec::new();
     let mut line_cands: Vec<Candidate> = Vec::new();
     let mut line_picked: Vec<i32> = Vec::new();
@@ -147,7 +160,7 @@ pub fn vote_filtered(
         }
 
         // Fast path: if the line has only 1 hit total and the heap is already full with >1 votes, skip!
-        if rle.len() == 1 && heap.len() == MAX_CANDIDATES {
+        if rle.len() == 1 && heap.len() == max_candidates {
             let (diag, exact_votes) = rle[0];
             let c = Candidate {
                 line,
@@ -167,7 +180,7 @@ pub fn vote_filtered(
         // Two-pointer sliding-window smoothing over [diag - DIAG_SPREAD, diag + DIAG_SPREAD].
         line_cands.clear();
         let (mut lo, mut hi, mut win_sum) = (0usize, 0usize, 0u32);
-        let worst_votes = if heap.len() == MAX_CANDIDATES {
+        let worst_votes = if heap.len() == max_candidates {
             heap.peek().map_or(0, |w| w.0.votes)
         } else {
             0
@@ -208,7 +221,7 @@ pub fn vote_filtered(
                 continue;
             }
             line_picked.push(c.diag);
-            if heap.len() < MAX_CANDIDATES {
+            if heap.len() < max_candidates {
                 heap.push(HeapItem(*c));
             } else if let Some(worst) = heap.peek() {
                 if HeapItem(*c) < *worst {

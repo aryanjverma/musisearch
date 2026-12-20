@@ -18,6 +18,11 @@ pub struct PdmxImportOptions {
     pub limit: Option<usize>,
     /// Allow non-piano keyboard instruments (harpsichord, organ, celesta, clavichord, clavinet).
     pub allow_keyboard: bool,
+    /// Keep every instrumentation, not only solo piano.
+    pub all_instruments: bool,
+    /// Drop other arrangements of the same song (melody fingerprint + title), keeping the most
+    /// popular one.
+    pub content_dedup: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,6 +31,7 @@ pub struct PdmxImportStats {
     pub rows_kept: usize,
     pub dropped_license_conflict: usize,
     pub dropped_duplicate: usize,
+    pub dropped_same_song: usize,
     pub dropped_too_many_parts: usize,
     pub dropped_non_piano_program: usize,
     pub dropped_non_piano_instrument_name: usize,
@@ -44,6 +50,7 @@ impl PdmxImportStats {
     pub fn total_dropped(&self) -> usize {
         self.dropped_license_conflict
             + self.dropped_duplicate
+            + self.dropped_same_song
             + self.dropped_too_many_parts
             + self.dropped_non_piano_program
             + self.dropped_non_piano_instrument_name
@@ -79,6 +86,10 @@ impl PdmxImportStats {
         println!(
             "    duplicate:                      {:>7}",
             self.dropped_duplicate
+        );
+        println!(
+            "    same song, other arrangement:   {:>7}",
+            self.dropped_same_song
         );
         println!(
             "    too many parts/staves:          {:>7}",
@@ -1372,26 +1383,220 @@ struct Candidate {
     genres: Vec<String>,
     n_notes: usize,
     n_lyrics: usize,
+    /// Normalized title words (score title and PDMX song name) for duplicate detection.
+    title_keys: Vec<Vec<String>>,
+    /// (favorites, views): the most popular arrangement of a song is the one kept.
+    popularity: (u64, u64),
 }
 
-fn validate_candidate(cand: &Candidate, allow_keyboard: bool) -> Result<(), FilterDropReason> {
+/// A candidate that passed validation, with its melody fingerprint.
+struct Accepted {
+    cand: Candidate,
+    grams: Vec<u32>,
+}
+
+/// Interval n-gram length used for melody fingerprints.
+const DEDUP_GRAM: usize = 8;
+/// Fingerprint grams shared by more scores than this are too common to identify a song.
+const DEDUP_MAX_DF: u32 = 64;
+/// Minimum shared grams before two scores can be called the same song.
+const DEDUP_MIN_SHARED: usize = 12;
+/// Scores with unrelated titles must share this many grams, and two thirds of the larger
+/// fingerprint, to be merged (hymn texts sung to a shared tune stay separate).
+const DEDUP_MIN_SHARED_UNTITLED: usize = 30;
+
+fn validate_candidate(
+    cand: &Candidate,
+    opts: &PdmxImportOptions,
+) -> Result<Vec<u32>, FilterDropReason> {
     let bytes = fs::read(&cand.src).map_err(|_| FilterDropReason::ParseFailure)?;
     let xml = read_mxl(&bytes).map_err(|_| FilterDropReason::ParseFailure)?;
     let (score, meta) =
         parse_musicxml_with_parts(&xml).map_err(|_| FilterDropReason::ParseFailure)?;
-    classify_musicxml_score(&meta, allow_keyboard)?;
-    // Reject 1-staff scores where >=50% of notes carry lyrics (vocal melody / lead sheet lines).
-    if meta.parts.len() == 1
-        && meta.parts[0].staves.max(1) == 1
-        && cand.n_lyrics >= 4
-        && cand.n_lyrics.saturating_mul(2) >= cand.n_notes.max(1)
-    {
-        return Err(FilterDropReason::NonPianoInstrumentName);
+    if !opts.all_instruments {
+        classify_musicxml_score(&meta, opts.allow_keyboard)?;
+        // Reject 1-staff scores where >=50% of notes carry lyrics (vocal melody / lead sheet lines).
+        if meta.parts.len() == 1
+            && meta.parts[0].staves.max(1) == 1
+            && cand.n_lyrics >= 4
+            && cand.n_lyrics.saturating_mul(2) >= cand.n_notes.max(1)
+        {
+            return Err(FilterDropReason::NonPianoInstrumentName);
+        }
     }
-    if split_lines(&score).is_empty() {
+    let lines = split_lines(&score);
+    if lines.is_empty() {
         return Err(FilterDropReason::NoUsableLines);
     }
-    Ok(())
+    Ok(melody_fingerprint(&lines))
+}
+
+/// Hashed interval n-grams of a score's melody lines (the top line and whole-score/cross-staff
+/// skylines). Interval-based, so arrangements in other keys or octaves still match.
+fn melody_fingerprint(lines: &[crate::model::Line]) -> Vec<u32> {
+    let mut grams: Vec<u32> = lines
+        .iter()
+        .filter(|l| l.is_top || (l.kind == crate::model::LineKind::Skyline && l.staff.is_none()))
+        .flat_map(|l| {
+            l.ivals.windows(DEDUP_GRAM).map(|w| {
+                // FNV-1a over the interval bytes.
+                let mut h: u32 = 0x811c_9dc5;
+                for &i in w {
+                    h ^= i as u8 as u32;
+                    h = h.wrapping_mul(0x0100_0193);
+                }
+                h
+            })
+        })
+        .collect();
+    grams.sort_unstable();
+    grams.dedup();
+    grams
+}
+
+/// Words that say how a score is arranged rather than what song it is.
+const TITLE_STOP_WORDS: &[&str] = &[
+    "a", "an", "the", "for", "and", "arr", "arranged", "arrangement", "by", "of", "from", "in",
+    "version", "easy", "simple", "simplified", "beginner", "beginners", "intermediate", "advanced",
+    "level", "solo", "duet", "duo", "trio", "quartet", "quintet", "ensemble", "orchestra", "band",
+    "sheet", "music", "score", "full", "cover", "ost", "theme", "transcription", "transcribed",
+    "with", "accompaniment", "part", "parts", "satb", "ssa", "ttbb", "edition", "short", "long",
+    "my", "new", "original", "official", "mp3", "midi", "musescore", "na",
+];
+
+/// Normalized title words with arrangement words and instrument names removed.
+fn title_key(s: &str) -> Vec<String> {
+    let mut ws: Vec<String> = s
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .filter(|w| !TITLE_STOP_WORDS.contains(w))
+        .filter(|w| super::instruments::family_from_name(w).is_none())
+        .map(str::to_string)
+        .collect();
+    ws.sort();
+    ws.dedup();
+    ws
+}
+
+/// Two titles name the same song if most words of the shorter one appear in the longer one.
+fn titles_match(a: &[Vec<String>], b: &[Vec<String>]) -> bool {
+    a.iter().any(|x| {
+        b.iter().any(|y| {
+            if x.is_empty() || y.is_empty() {
+                return false;
+            }
+            let shared = x.iter().filter(|w| y.binary_search(w).is_ok()).count();
+            shared * 5 >= x.len().min(y.len()) * 3
+        })
+    })
+}
+
+/// One kept/dropped pair from content deduplication.
+struct DedupPair {
+    kept: usize,
+    dropped: usize,
+    shared: usize,
+    titles: bool,
+}
+
+/// Keep one arrangement per song. Scores are visited from most to least popular; a score is
+/// dropped when its melody fingerprint overlaps a kept score's: half of the smaller fingerprint
+/// (and a quarter of the larger, so one movement doesn't swallow a whole suite) if the titles
+/// match, or two thirds of the larger one (near-identical content) if they don't.
+/// Comparing only against kept scores avoids chaining A~B~C into one group.
+fn dedup_songs(acc: &[Accepted]) -> (Vec<bool>, Vec<DedupPair>) {
+    let mut df: rustc_hash::FxHashMap<u32, u32> = rustc_hash::FxHashMap::default();
+    for a in acc {
+        for &g in &a.grams {
+            *df.entry(g).or_insert(0) += 1;
+        }
+    }
+    let eff: Vec<Vec<u32>> = acc
+        .par_iter()
+        .map(|a| {
+            a.grams
+                .iter()
+                .copied()
+                .filter(|g| df.get(g).is_some_and(|&d| d <= DEDUP_MAX_DF))
+                .collect()
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..acc.len()).collect();
+    order.sort_by(|&a, &b| {
+        acc[b]
+            .cand
+            .popularity
+            .cmp(&acc[a].cand.popularity)
+            .then(a.cmp(&b))
+    });
+
+    let mut keep = vec![false; acc.len()];
+    let mut pairs = Vec::new();
+    let mut postings: rustc_hash::FxHashMap<u32, Vec<u32>> = rustc_hash::FxHashMap::default();
+    let mut shared: rustc_hash::FxHashMap<u32, usize> = rustc_hash::FxHashMap::default();
+    for &i in &order {
+        shared.clear();
+        for g in &eff[i] {
+            if let Some(ps) = postings.get(g) {
+                for &j in ps {
+                    *shared.entry(j).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut best: Option<(usize, usize, bool)> = None;
+        for (&j, &n) in &shared {
+            let j = j as usize;
+            if n < DEDUP_MIN_SHARED {
+                continue;
+            }
+            let (a, b) = (eff[i].len(), eff[j].len());
+            let titles = titles_match(&acc[i].cand.title_keys, &acc[j].cand.title_keys);
+            let dup = (titles && n * 2 >= a.min(b) && n * 4 >= a.max(b))
+                || (n >= DEDUP_MIN_SHARED_UNTITLED && n * 3 >= a.max(b) * 2);
+            if dup && best.is_none_or(|(_, bn, _)| n > bn) {
+                best = Some((j, n, titles));
+            }
+        }
+        if let Some((j, n, titles)) = best {
+            pairs.push(DedupPair {
+                kept: j,
+                dropped: i,
+                shared: n,
+                titles,
+            });
+            continue;
+        }
+        keep[i] = true;
+        for &g in &eff[i] {
+            postings.entry(g).or_default().push(i as u32);
+        }
+    }
+    (keep, pairs)
+}
+
+fn write_dedup_report(out: &Path, acc: &[Accepted], pairs: &[DedupPair]) -> std::io::Result<()> {
+    let mut w = BufWriter::new(File::create(out.join("dedup-report.tsv"))?);
+    writeln!(w, "kept_title\tdropped_title\tshared\ttitles_match\tkept_path\tdropped_path")?;
+    let clean = |s: &Option<String>| {
+        s.as_deref()
+            .unwrap_or("")
+            .replace(['\t', '\n', '\r'], " ")
+    };
+    for p in pairs {
+        let (k, d) = (&acc[p.kept].cand, &acc[p.dropped].cand);
+        writeln!(
+            w,
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            clean(&k.title),
+            clean(&d.title),
+            p.shared,
+            p.titles,
+            k.rel.display(),
+            d.rel.display()
+        )?;
+    }
+    w.flush()
 }
 
 fn record_drop(stats: &mut PdmxImportStats, reason: FilterDropReason) {
@@ -1405,7 +1610,10 @@ fn record_drop(stats: &mut PdmxImportStats, reason: FilterDropReason) {
     }
 }
 
-/// Filter `PDMX.csv` and materialize the solo-piano `.mxl` files and `.meta.json` sidecars.
+/// Filter `PDMX.csv` and materialize the selected `.mxl` files and `.meta.json` sidecars.
+///
+/// Keeps license-safe rows from PDMX's deduplicated subset, then (unless `all_instruments`)
+/// only solo piano, then removes remaining arrangements of the same song (see [`dedup_songs`]).
 pub fn import_pdmx(opts: &PdmxImportOptions) -> anyhow::Result<PdmxImportStats> {
     let file = File::open(&opts.csv)
         .map_err(|e| anyhow::anyhow!("cannot open CSV {}: {e}", opts.csv.display()))?;
@@ -1445,22 +1653,32 @@ pub fn import_pdmx(opts: &PdmxImportOptions) -> anyhow::Result<PdmxImportStats> 
     let i_tags = cols.get("tags").copied();
     let i_n_notes = cols.get("n_notes").copied();
     let i_n_lyrics = cols.get("n_lyrics").copied();
+    let i_favorites = cols.get("n_favorites").copied();
+    let i_views = cols.get("n_views").copied();
 
     fn get(row: &[String], idx: Option<usize>) -> &str {
         idx.and_then(|i| row.get(i))
             .map(String::as_str)
             .unwrap_or("")
     }
+    fn count(row: &[String], idx: Option<usize>) -> u64 {
+        let s = get(row, idx).trim();
+        s.parse::<u64>()
+            .ok()
+            .or_else(|| s.parse::<f64>().ok().map(|f| f.max(0.0) as u64))
+            .unwrap_or(0)
+    }
 
     fs::create_dir_all(&opts.out)?;
     let mut stats = PdmxImportStats::default();
     let mut candidates: Vec<Candidate> = Vec::new();
+    let mut accepted: Vec<Accepted> = Vec::new();
     let batch_size = 1024usize;
     let mut eof = false;
 
     while !eof {
         if let Some(limit) = opts.limit
-            && stats.rows_kept >= limit
+            && accepted.len() >= limit
         {
             stats.hit_limit = true;
             break;
@@ -1483,16 +1701,6 @@ pub fn import_pdmx(opts: &PdmxImportOptions) -> anyhow::Result<PdmxImportStats> 
                 stats.dropped_duplicate += 1;
                 continue;
             }
-            let n_tracks = get(&row, Some(i_n_tracks)).trim().parse::<u32>().ok();
-            if !matches!(n_tracks, Some(1 | 2)) {
-                stats.dropped_too_many_parts += 1;
-                continue;
-            }
-            if let Err(reason) = classify_csv_tracks(get(&row, Some(i_tracks)), opts.allow_keyboard)
-            {
-                record_drop(&mut stats, reason);
-                continue;
-            }
             let title_text = [
                 non_na(get(&row, i_title)),
                 non_na(get(&row, i_subtitle)),
@@ -1502,15 +1710,28 @@ pub fn import_pdmx(opts: &PdmxImportOptions) -> anyhow::Result<PdmxImportStats> 
             .flatten()
             .collect::<Vec<_>>()
             .join(" ");
-            if !title_text.is_empty()
-                && let Err(reason) = check_title_keywords(&title_text, opts.allow_keyboard)
-            {
-                record_drop(&mut stats, reason);
-                continue;
-            }
-            if let Err(reason) = check_tags_keywords(get(&row, i_tags), &title_text) {
-                record_drop(&mut stats, reason);
-                continue;
+            if !opts.all_instruments {
+                let n_tracks = get(&row, Some(i_n_tracks)).trim().parse::<u32>().ok();
+                if !matches!(n_tracks, Some(1 | 2)) {
+                    stats.dropped_too_many_parts += 1;
+                    continue;
+                }
+                if let Err(reason) =
+                    classify_csv_tracks(get(&row, Some(i_tracks)), opts.allow_keyboard)
+                {
+                    record_drop(&mut stats, reason);
+                    continue;
+                }
+                if !title_text.is_empty()
+                    && let Err(reason) = check_title_keywords(&title_text, opts.allow_keyboard)
+                {
+                    record_drop(&mut stats, reason);
+                    continue;
+                }
+                if let Err(reason) = check_tags_keywords(get(&row, i_tags), &title_text) {
+                    record_drop(&mut stats, reason);
+                    continue;
+                }
             }
             let Some(rel) = normalize_mxl_rel(get(&row, Some(i_mxl))) else {
                 stats.dropped_missing_mxl_path += 1;
@@ -1526,6 +1747,12 @@ pub fn import_pdmx(opts: &PdmxImportOptions) -> anyhow::Result<PdmxImportStats> 
             let genres = parse_genres(get(&row, i_genres));
             let n_notes = get(&row, i_n_notes).trim().parse::<usize>().unwrap_or(0);
             let n_lyrics = get(&row, i_n_lyrics).trim().parse::<usize>().unwrap_or(0);
+            let title_keys = [non_na(get(&row, i_title)), non_na(get(&row, i_song_name))]
+                .into_iter()
+                .flatten()
+                .map(|t| title_key(&t))
+                .filter(|k| !k.is_empty())
+                .collect();
             candidates.push(Candidate {
                 rel,
                 src,
@@ -1534,6 +1761,8 @@ pub fn import_pdmx(opts: &PdmxImportOptions) -> anyhow::Result<PdmxImportStats> 
                 genres,
                 n_notes,
                 n_lyrics,
+                title_keys,
+                popularity: (count(&row, i_favorites), count(&row, i_views)),
             });
         }
 
@@ -1541,58 +1770,74 @@ pub fn import_pdmx(opts: &PdmxImportOptions) -> anyhow::Result<PdmxImportStats> 
             continue;
         }
 
-        // Validate .mxl part-list, staves, titles, and usable lines in parallel.
-        let verdicts: Vec<Result<(), FilterDropReason>> = candidates
+        // Parse and validate the .mxl files in parallel.
+        let verdicts: Vec<Result<Vec<u32>, FilterDropReason>> = candidates
             .par_iter()
-            .map(|c| validate_candidate(c, opts.allow_keyboard))
+            .map(|c| validate_candidate(c, opts))
             .collect();
 
         for (cand, verdict) in candidates.drain(..).zip(verdicts) {
             if let Some(limit) = opts.limit
-                && stats.rows_kept >= limit
+                && accepted.len() >= limit
             {
                 stats.hit_limit = true;
                 break;
             }
-            if let Err(reason) = verdict {
-                record_drop(&mut stats, reason);
+            match verdict {
+                Ok(grams) => accepted.push(Accepted { cand, grams }),
+                Err(reason) => record_drop(&mut stats, reason),
+            }
+        }
+    }
+
+    // One arrangement per song.
+    let keep = if opts.content_dedup {
+        let (keep, pairs) = dedup_songs(&accepted);
+        stats.dropped_same_song = pairs.len();
+        write_dedup_report(&opts.out, &accepted, &pairs)?;
+        keep
+    } else {
+        vec![true; accepted.len()]
+    };
+
+    for (a, keep) in accepted.into_iter().zip(keep) {
+        if !keep {
+            continue;
+        }
+        let cand = a.cand;
+        let dst = opts.out.join(&cand.rel);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match link_or_copy(&cand.src, &dst) {
+            Ok(true) => stats.hard_linked += 1,
+            Ok(false) => stats.copied += 1,
+            Err(e) => {
+                tracing::warn!(
+                    "failed to link/copy {} -> {}: {e}",
+                    cand.src.display(),
+                    dst.display()
+                );
+                stats.dropped_copy_error += 1;
                 continue;
             }
-
-            let dst = opts.out.join(&cand.rel);
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            match link_or_copy(&cand.src, &dst) {
-                Ok(true) => stats.hard_linked += 1,
-                Ok(false) => stats.copied += 1,
-                Err(e) => {
-                    tracing::warn!(
-                        "failed to link/copy {} -> {}: {e}",
-                        cand.src.display(),
-                        dst.display()
-                    );
-                    stats.dropped_copy_error += 1;
-                    continue;
-                }
-            }
-
-            let meta = SidecarMeta {
-                title: cand.title,
-                composer: cand.composer,
-                genres: cand.genres,
-            };
-            let stem = dst
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let sidecar = dst.with_file_name(format!("{stem}.meta.json"));
-            let mut w = BufWriter::new(File::create(&sidecar)?);
-            serde_json::to_writer(&mut w, &meta)?;
-            w.flush()?;
-
-            stats.rows_kept += 1;
         }
+
+        let meta = SidecarMeta {
+            title: cand.title,
+            composer: cand.composer,
+            genres: cand.genres,
+        };
+        let stem = dst
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let sidecar = dst.with_file_name(format!("{stem}.meta.json"));
+        let mut w = BufWriter::new(File::create(&sidecar)?);
+        serde_json::to_writer(&mut w, &meta)?;
+        w.flush()?;
+
+        stats.rows_kept += 1;
     }
 
     Ok(stats)
@@ -2043,6 +2288,8 @@ mod tests {
             out: out.clone(),
             limit: None,
             allow_keyboard: false,
+            all_instruments: false,
+            content_dedup: true,
         })
         .unwrap();
         assert_eq!(stats.rows_seen, 12);
@@ -2077,11 +2324,57 @@ mod tests {
             out: out_kb,
             limit: None,
             allow_keyboard: true,
+            all_instruments: false,
+            content_dedup: true,
         })
         .unwrap();
         assert_eq!(stats_kb.rows_kept, 3);
         assert_eq!(stats_kb.dropped_non_piano_program, 1);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    fn acc(title: &str, favs: u64, grams: std::ops::Range<u32>) -> Accepted {
+        Accepted {
+            cand: Candidate {
+                rel: PathBuf::from(format!("{title}.mxl")),
+                src: PathBuf::new(),
+                title: Some(title.into()),
+                composer: None,
+                genres: vec![],
+                n_notes: 0,
+                n_lyrics: 0,
+                title_keys: vec![title_key(title)],
+                popularity: (favs, 0),
+            },
+            grams: grams.collect(),
+        }
+    }
+
+    #[test]
+    fn title_keys_ignore_arrangement_words() {
+        assert_eq!(title_key("Megalovania - String Orchestra"), vec!["megalovania"]);
+        assert_eq!(title_key("Silent Night for Cello (very simple)"), vec!["night", "silent", "very"]);
+        assert!(titles_match(&[title_key("Silent Night")], &[title_key("Silent Night for Cello very simple")]));
+        assert!(!titles_match(&[title_key("Silent Night")], &[title_key("Jingle Bells")]));
+        assert!(!titles_match(&[title_key("Flute Quartet")], &[title_key("Piano Solo")])); // both empty
+    }
+
+    #[test]
+    fn dedup_keeps_most_popular_arrangement_per_song() {
+        let a = vec![
+            acc("Nutcracker Suite", 0, 1000..1400),          // contains the next one; kept
+            acc("Nutcracker - Sugar Plum Fairy", 5, 1000..1060),
+            acc("Silent Night (easy piano)", 1, 0..40),
+            acc("Silent Night - String Quartet", 9, 10..60), // most popular: kept
+            acc("Hymn of Praise", 0, 100..140),              // other song
+            acc("Unrelated Title", 0, 10..58),               // near-identical content: dropped
+            acc("Another Hymn", 0, 100..118),                // shares a tune, different title: kept
+        ];
+        let (keep, pairs) = dedup_songs(&a);
+        assert_eq!(keep, vec![true, true, false, true, true, false, true]);
+        assert!(pairs.iter().any(|p| p.dropped == 2 && p.kept == 3 && p.titles));
+        assert!(pairs.iter().any(|p| p.dropped == 5 && !p.titles));
+        assert_eq!(pairs.len(), 2);
     }
 }

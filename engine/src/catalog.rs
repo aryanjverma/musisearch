@@ -13,6 +13,7 @@ use std::time::Instant;
 #[derive(Debug, Clone, Default)]
 pub struct Facets {
     pub genres: Vec<(String, usize)>,
+    pub instruments: Vec<(String, usize)>,
     pub keys: Vec<(KeySig, usize)>,
     pub time_signatures: Vec<(TimeSig, usize)>,
     pub tempo: Option<(f32, f32)>,
@@ -192,6 +193,7 @@ impl Catalog {
 
     fn compute_facets(songs: &[Song]) -> Facets {
         let mut genres = BTreeMap::new();
+        let mut instruments = BTreeMap::new();
         let mut keys = BTreeMap::new();
         let mut tsigs = BTreeMap::new();
         let mut composers = BTreeMap::new();
@@ -202,6 +204,9 @@ impl Catalog {
             gs.dedup();
             for g in gs {
                 *genres.entry(g).or_insert(0) += 1;
+            }
+            for i in &s.meta.instruments {
+                *instruments.entry(i.clone()).or_insert(0) += 1;
             }
             if let Some(k) = s.key {
                 let mode = k.mode.map(|m| m as u8);
@@ -223,6 +228,7 @@ impl Catalog {
         use crate::model::KeyMode;
         Facets {
             genres: sorted_counts(genres),
+            instruments: sorted_counts(instruments),
             keys: sorted_counts(keys)
                 .into_iter()
                 .map(|((fifths, mode), c)| {

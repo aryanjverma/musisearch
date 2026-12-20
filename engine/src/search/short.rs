@@ -1,6 +1,6 @@
 //! Bounded, note-error-tolerant retrieval using the existing four-note indexes.
 
-use super::candidates::Candidate;
+use super::candidates::{Candidate, scale};
 use crate::config::{SHORT_CANDIDATES, SHORT_MAX_LIST, SHORT_POSTINGS_BUDGET};
 use crate::index::{NgramIndex, abs_key, ival_key};
 use crate::model::Line;
@@ -18,6 +18,9 @@ pub fn supplement(
     lines: &[Line],
     candidates: &mut Vec<Candidate>,
 ) {
+    let max_list = scale(index, SHORT_MAX_LIST);
+    let budget = scale(index, SHORT_POSTINGS_BUDGET);
+    let max_candidates = scale(index, SHORT_CANDIDATES);
     let mut lists = Vec::new();
     for (qpos, notes) in pitches.windows(4).enumerate() {
         let key = |p: &[u8]| {
@@ -45,7 +48,7 @@ pub fn supplement(
         keys.dedup_by_key(|entry| entry.0);
         for (key, is_exact) in keys {
             let postings = index.get(key);
-            if postings.is_empty() || postings.len() > SHORT_MAX_LIST {
+            if postings.is_empty() || postings.len() > max_list {
                 continue;
             }
             // Posting frequency is an inexpensive rarity proxy, not document frequency.
@@ -58,7 +61,7 @@ pub fn supplement(
     let mut evidence: FxHashMap<u64, u64> = FxHashMap::default();
     let mut scanned = 0;
     for (qpos, postings, weight) in lists {
-        if scanned + postings.len() > SHORT_POSTINGS_BUDGET {
+        if scanned + postings.len() > budget {
             break;
         }
         scanned += postings.len();
@@ -88,7 +91,7 @@ pub fn supplement(
             Reverse(line),
             Reverse(diag),
         );
-        if heap.len() < SHORT_CANDIDATES {
+        if heap.len() < max_candidates {
             heap.push(Reverse(item));
         } else if heap.peek().is_some_and(|worst| item > worst.0) {
             heap.pop();
