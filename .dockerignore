@@ -1,0 +1,14 @@
+# Build context is the repo root (docker build -f deploy/Dockerfile .).
+# Only engine/ is needed to build the server; keep everything heavy out.
+**/target/
+**/node_modules/
+web/
+docs/
+corpus/
+.git/
+.claude/
+venv/
+**/__pycache__/
+*.msidx
+*.msidx.tmp
+*.log
