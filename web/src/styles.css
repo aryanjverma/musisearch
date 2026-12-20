@@ -162,9 +162,35 @@ kbd {
   min-width: 0;
   scroll-margin-top: 56px;
 }
+.site-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  /* aligned with the panels inside .layout's padding */
+  width: calc(min(1180px, 100%) - 3rem);
+  margin: 0 auto;
+  padding: 1rem 0 1.5rem;
+  border-top: 1px solid var(--border);
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+.site-footer a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+}
+.site-footer a:hover {
+  color: var(--text);
+  text-decoration-color: currentColor;
+}
 @media (max-width: 860px) {
   .layout {
     padding: 1rem;
+  }
+  .site-footer {
+    width: calc(100% - 2rem);
   }
   .query-aux {
     grid-template-columns: minmax(0, 1fr);

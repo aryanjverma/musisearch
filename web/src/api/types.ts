@@ -178,7 +178,7 @@ export interface SearchResponse {
   candidatesConsidered: number
 }
 
-export type ApiErrorCode = 'bad_request' | 'query_too_short' | 'not_found' | 'internal'
+export type ApiErrorCode = 'bad_request' | 'query_too_short' | 'not_found' | 'rate_limited' | 'internal'
 
 export interface ApiErrorBody {
   error: { code: ApiErrorCode; message: string }

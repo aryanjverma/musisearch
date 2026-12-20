@@ -396,6 +396,19 @@ export default function App() {
           />
         </section>
       </main>
+
+      <footer className="site-footer">
+        <span>
+          Scores from{' '}
+          <a href="https://arxiv.org/abs/2409.10831" target="_blank" rel="noopener noreferrer">
+            PDMX
+          </a>{' '}
+          (public domain MusicXML)
+        </span>
+        <a href="https://github.com/aryanjverma/musisearch" target="_blank" rel="noopener noreferrer">
+          Source on GitHub
+        </a>
+      </footer>
     </div>
   )
 }
