@@ -458,9 +458,11 @@ fn payload_to_catalog(payload: SnapshotPayload, corpus_dir: &Path, build_ms: u64
     for s in &songs {
         by_id.insert(s.id.clone(), s.idx);
     }
+    let groups = crate::catalog::line_groups(&songs, &lines);
     Catalog {
         songs,
         lines,
+        groups,
         interval_idx: index_from_data(payload.interval_idx),
         abs_idx: index_from_data(payload.abs_idx),
         facets: facets_from_data(payload.facets),

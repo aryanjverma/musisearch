@@ -4,17 +4,69 @@ use crate::config::{
     CANDIDATE_SCALE_POSTINGS, DIAG_SPREAD, MAX_CANDIDATES, MAX_GRAM_POSTINGS, MIN_ACTIVE_GRAMS,
 };
 
-/// Multiply a candidate limit by the index's size relative to `CANDIDATE_SCALE_POSTINGS`
-/// (never below 1x).
-pub fn scale(index: &NgramIndex, limit: usize) -> usize {
+/// Which part of an index a search reads.
+#[derive(Debug, Clone, Copy)]
+pub struct Scope<'a> {
+    /// Sorted, disjoint line-id ranges (an instrument filter), or `None` for every line.
+    pub ranges: Option<&'a [Range<u32>]>,
+    /// Per-line mask for the remaining filters, if any.
+    pub allowed: Option<&'a [bool]>,
+    /// Postings in scope; sizes the candidate limits (see [`scale`]).
+    pub postings: usize,
+}
+
+impl<'a> Scope<'a> {
+    /// The whole index, unfiltered.
+    pub fn all(index: &NgramIndex) -> Scope<'a> {
+        Scope {
+            ranges: None,
+            allowed: None,
+            postings: index.posting_count(),
+        }
+    }
+
+    /// The parts of a line-sorted posting list that fall inside `ranges` (binary search).
+    pub fn restrict<'p>(&self, list: &'p [Posting]) -> Vec<&'p [Posting]> {
+        let Some(ranges) = self.ranges else {
+            return vec![list];
+        };
+        let mut out = Vec::new();
+        let mut from = 0;
+        for r in ranges {
+            let rest = &list[from..];
+            let a = from + rest.partition_point(|p| p.line < r.start);
+            let b = a + list[a..].partition_point(|p| p.line < r.end);
+            if b > a {
+                out.push(&list[a..b]);
+            }
+            from = b;
+            if from == list.len() {
+                break;
+            }
+        }
+        out
+    }
+
+    #[inline]
+    pub fn allows(&self, line: u32) -> bool {
+        self.allowed
+            .is_none_or(|m| m.get(line as usize).copied().unwrap_or(false))
+    }
+}
+
+/// Multiply a candidate limit by the searched postings relative to `CANDIDATE_SCALE_POSTINGS`
+/// (never below 1x), so a filtered search of a big index behaves like a small index.
+pub fn scale(postings: usize, limit: usize) -> usize {
     // Linear, not sqrt: on the 70k-song corpus sqrt scaling halved latency but cost ~9 points
     // of top-1 on 12-note queries with a wrong note.
-    let f = (index.posting_count() as f64 / CANDIDATE_SCALE_POSTINGS as f64).max(1.0);
+    let f = (postings as f64 / CANDIDATE_SCALE_POSTINGS as f64).max(1.0);
     (limit as f64 * f).round() as usize
 }
 use crate::index::{NgramIndex, abs_key, ival_key};
+use crate::model::Posting;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::ops::Range;
 
 /// Bias added to signed `diag` so `(line, diag)` packs monotonically into `u64`.
 const DIAG_BIAS: i32 = 1 << 30;
@@ -75,58 +127,53 @@ pub fn vote(
     allowed: &[bool],
     qlen: usize,
 ) -> Vec<Candidate> {
-    vote_filtered(index, grams, Some(allowed), qlen)
+    let scope = Scope {
+        allowed: Some(allowed),
+        ..Scope::all(index)
+    };
+    vote_filtered(index, grams, &scope, qlen)
 }
 
 /// Vote for (line, diag) pairs using packed `(line, diag)` sorting, O(k) sliding-window
 /// smoothing, per-line suppression, and a bounded top-K heap (zero hash lookups).
+/// Only postings inside `scope` are read.
 pub fn vote_filtered(
     index: &NgramIndex,
     grams: &[(usize, u32)],
-    allowed: Option<&[bool]>,
+    scope: &Scope<'_>,
     qlen: usize,
 ) -> Vec<Candidate> {
-    // Gather active posting slices, sorted rarest-first, and skip ultra-common grams
+    // Gather in-scope posting slices, sorted rarest-first, and skip ultra-common grams
     // (like repeated notes `[0,0,0]`) when enough rarer grams remain.
-    let mut lists: Vec<(usize, &[crate::model::Posting])> = Vec::with_capacity(grams.len());
+    let mut lists: Vec<(usize, Vec<&[Posting]>, usize)> = Vec::with_capacity(grams.len());
     for &(qpos, key) in grams {
-        let p = index.get(key);
-        if !p.is_empty() {
-            lists.push((qpos, p));
+        let parts = scope.restrict(index.get(key));
+        let n: usize = parts.iter().map(|p| p.len()).sum();
+        if n > 0 {
+            lists.push((qpos, parts, n));
         }
     }
     if lists.is_empty() {
         return Vec::new();
     }
-    lists.sort_unstable_by_key(|(_, p)| p.len());
-    let max_postings = scale(index, MAX_GRAM_POSTINGS);
-    let max_candidates = scale(index, MAX_CANDIDATES);
+    lists.sort_unstable_by_key(|l| l.2);
+    let max_postings = scale(scope.postings, MAX_GRAM_POSTINGS);
+    let max_candidates = scale(scope.postings, MAX_CANDIDATES);
     let mut active_len = lists.len();
-    while active_len > MIN_ACTIVE_GRAMS && lists[active_len - 1].1.len() > max_postings {
+    while active_len > MIN_ACTIVE_GRAMS && lists[active_len - 1].2 > max_postings {
         active_len -= 1;
     }
     lists.truncate(active_len);
-    let total: usize = lists.iter().map(|(_, p)| p.len()).sum();
+    let total: usize = lists.iter().map(|l| l.2).sum();
 
     let mut raw: Vec<u64> = Vec::with_capacity(total);
-    match allowed {
-        None => {
-            for (qpos, list) in lists {
-                let qp = qpos as i32;
-                for p in list {
+    for (qpos, parts, _) in lists {
+        let qp = qpos as i32;
+        for list in parts {
+            for p in list {
+                if scope.allows(p.line) {
                     let db = (p.pos as i32 - qp).wrapping_add(DIAG_BIAS) as u32;
                     raw.push(((p.line as u64) << 32) | db as u64);
-                }
-            }
-        }
-        Some(mask) => {
-            for (qpos, list) in lists {
-                let qp = qpos as i32;
-                for p in list {
-                    if mask.get(p.line as usize).copied().unwrap_or(false) {
-                        let db = (p.pos as i32 - qp).wrapping_add(DIAG_BIAS) as u32;
-                        raw.push(((p.line as u64) << 32) | db as u64);
-                    }
                 }
             }
         }
@@ -252,6 +299,7 @@ mod tests {
     use crate::model::{Line, LineKind, Note};
 
     #[test]
+    #[allow(clippy::single_range_in_vec_init)]
     fn diagonal_voting_tolerates_a_wrong_note() {
         let pitches: Vec<u8> = vec![50, 55, 60, 62, 64, 65, 67, 69, 71, 72, 60, 55];
         let notes: Vec<Note> = pitches
@@ -285,8 +333,42 @@ mod tests {
         let qi = features::pitch_intervals(&q);
         let grams = query_grams(&q, &qi, false, 3, 4);
         let c = vote(&idx, &grams, &[true], q.len());
+        // Ranges that exclude line 0 behave like a mask that does.
+        let none = Scope {
+            ranges: Some(&[1..5]),
+            ..Scope::all(&idx)
+        };
+        assert!(vote_filtered(&idx, &grams, &none, q.len()).is_empty());
+        let some = Scope {
+            ranges: Some(&[0..1]),
+            ..Scope::all(&idx)
+        };
+        assert_eq!(vote_filtered(&idx, &grams, &some, q.len()), c);
         assert_eq!(c[0].line, 0);
         assert_eq!(c[0].diag, 3);
         assert!(vote(&idx, &grams, &[false], q.len()).is_empty());
+    }
+
+    #[test]
+    fn restrict_slices_line_sorted_postings_to_ranges() {
+        let list: Vec<Posting> = [0u32, 1, 1, 3, 4, 7, 9]
+            .iter()
+            .map(|&line| Posting { line, pos: 0 })
+            .collect();
+        let idx = NgramIndex::default();
+        let scope = Scope {
+            ranges: Some(&[1..2, 4..8, 20..30]),
+            ..Scope::all(&idx)
+        };
+        let lines: Vec<u32> = scope
+            .restrict(&list)
+            .into_iter()
+            .flatten()
+            .map(|p| p.line)
+            .collect();
+        assert_eq!(lines, vec![1, 1, 4, 7]);
+        assert_eq!(Scope::all(&idx).restrict(&list), vec![&list[..]]);
+        assert_eq!(scale(1, 300), 300);
+        assert_eq!(scale(crate::config::CANDIDATE_SCALE_POSTINGS * 3, 300), 900);
     }
 }

@@ -16,6 +16,23 @@ impl Filters {
     }
 }
 
+impl Filters {
+    /// Requested instrument families, if any.
+    pub fn instrument_list(&self) -> Option<&[String]> {
+        self.instruments.as_deref().filter(|v| !v.is_empty())
+    }
+
+    /// True when a constraint other than instruments is set (those need a per-line mask;
+    /// instruments are answered with line ranges, see `Catalog::instrument_ranges`).
+    pub fn has_non_instrument(&self) -> bool {
+        !Filters {
+            instruments: None,
+            ..self.clone()
+        }
+        .is_empty()
+    }
+}
+
 /// Does `song` pass `filters`? Empty lists mean "no constraint".
 pub fn song_passes(song: &Song, f: &Filters) -> bool {
     if f.tempo_min.is_some() || f.tempo_max.is_some() {

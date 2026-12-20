@@ -7,6 +7,7 @@ use crate::themes;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
 
@@ -20,9 +21,68 @@ pub struct Facets {
     pub composers: Vec<(String, usize)>,
 }
 
+/// A run of consecutive songs sharing one instrument set, and the line ids they own.
+/// Songs are stored grouped by instrument set, so an instrument filter is a few line ranges
+/// and each (line-sorted) posting list can be sliced to them instead of scanned.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineGroup {
+    pub instruments: Vec<String>,
+    pub lines: Range<u32>,
+    /// Notes in these lines (≈ postings in either index).
+    pub notes: usize,
+}
+
+/// Storage order for songs: solo piano first, then by instrument set (stable otherwise).
+fn instrument_order(instruments: &[String]) -> (bool, String) {
+    (
+        !instruments
+            .iter()
+            .any(|i| i == ingest::instruments::SOLO_PIANO),
+        instruments.join(","),
+    )
+}
+
+/// Runs of consecutive songs with the same instrument set. Correct for any song order
+/// (an unsorted catalog just has more, shorter runs).
+pub fn line_groups(songs: &[Song], lines: &[Line]) -> Vec<LineGroup> {
+    let mut groups: Vec<LineGroup> = Vec::new();
+    for s in songs {
+        let (Some(&first), Some(&last)) = (s.lines.first(), s.lines.last()) else {
+            continue;
+        };
+        let notes: usize = s.lines.iter().map(|&l| lines[l as usize].notes.len()).sum();
+        let contiguous = s.lines.windows(2).all(|w| w[1] == w[0] + 1);
+        match groups.last_mut() {
+            Some(g)
+                if contiguous && g.lines.end == first && g.instruments == s.meta.instruments =>
+            {
+                g.lines.end = last + 1;
+                g.notes += notes;
+            }
+            _ if contiguous => groups.push(LineGroup {
+                instruments: s.meta.instruments.clone(),
+                lines: first..last + 1,
+                notes,
+            }),
+            _ => {
+                // Not expected (lines are assigned per song), but stay correct.
+                for &l in &s.lines {
+                    groups.push(LineGroup {
+                        instruments: s.meta.instruments.clone(),
+                        lines: l..l + 1,
+                        notes: lines[l as usize].notes.len(),
+                    });
+                }
+            }
+        }
+    }
+    groups
+}
+
 pub struct Catalog {
     pub songs: Vec<Song>,
     pub lines: Vec<Line>,
+    pub groups: Vec<LineGroup>,
     pub interval_idx: NgramIndex,
     pub abs_idx: AbsIndex,
     pub facets: Facets,
@@ -83,13 +143,15 @@ impl Catalog {
         let t = Instant::now();
         let t_lines = Instant::now();
         // Lines and features per song, in parallel.
-        let per_song: Vec<(LoadedFile, Vec<Line>)> = files
+        let mut per_song: Vec<(LoadedFile, Vec<Line>)> = files
             .into_par_iter()
             .map(|f| {
                 let lines = ingest::split_lines(&f.score);
                 (f, lines)
             })
             .collect();
+        // Group songs by instrument set (see `LineGroup`); stable, so path order is kept within.
+        per_song.sort_by_cached_key(|(f, _)| instrument_order(&f.meta.instruments));
         let lines_ms = t_lines.elapsed().as_millis();
 
         let t_assemble = Instant::now();
@@ -167,6 +229,7 @@ impl Catalog {
         let abs_idx = NgramIndex::build_absolute(&lines);
         let index_ms = t_index.elapsed().as_millis();
         let facets = Self::compute_facets(&songs);
+        let groups = line_groups(&songs, &lines);
         let note_count = lines.iter().map(|l| l.notes.len()).sum();
         tracing::info!(
             songs = songs.len(),
@@ -182,6 +245,7 @@ impl Catalog {
         Catalog {
             songs,
             lines,
+            groups,
             interval_idx,
             abs_idx,
             facets,
@@ -251,6 +315,27 @@ impl Catalog {
         }
     }
 
+    /// Line ranges (sorted, merged) of the songs that have any of `instruments`, and their notes.
+    pub fn instrument_ranges(&self, instruments: &[String]) -> (Vec<Range<u32>>, usize) {
+        let wanted: Vec<String> = instruments
+            .iter()
+            .map(|i| i.trim().to_lowercase())
+            .collect();
+        let mut ranges: Vec<Range<u32>> = Vec::new();
+        let mut notes = 0;
+        for g in &self.groups {
+            if !g.instruments.iter().any(|i| wanted.contains(i)) {
+                continue;
+            }
+            notes += g.notes;
+            match ranges.last_mut() {
+                Some(r) if r.end == g.lines.start => r.end = g.lines.end,
+                _ => ranges.push(g.lines.clone()),
+            }
+        }
+        (ranges, notes)
+    }
+
     pub fn song(&self, id: &str) -> Option<&Song> {
         self.by_id.get(id).map(|&i| &self.songs[i as usize])
     }
@@ -283,5 +368,81 @@ mod tests {
             "twinkle-twinkle-little-star-midi-version"
         );
         assert_eq!(slugify("--"), "song");
+    }
+
+    fn song_with(idx: u32, instruments: &[&str], lines: std::ops::Range<u32>) -> Song {
+        Song {
+            idx,
+            id: format!("s{idx}"),
+            meta: crate::model::SongMeta {
+                instruments: instruments.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            },
+            format: crate::model::Format::Musicxml,
+            path: Default::default(),
+            key: None,
+            time_sig: None,
+            tempo: None,
+            measure_count: 1,
+            measure_labels: vec![],
+            lines: lines.collect(),
+            themes: vec![],
+        }
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn instrument_groups_become_merged_line_ranges() {
+        let line = |id: u32| Line {
+            id,
+            song: 0,
+            kind: crate::model::LineKind::Skyline,
+            part: None,
+            staff: None,
+            voice: None,
+            track: None,
+            is_top: true,
+            notes: vec![
+                crate::model::Note {
+                    onset: 0.0,
+                    dur: 1.0,
+                    beat: 0.0,
+                    measure: 1,
+                    pitch: 60,
+                };
+                5
+            ],
+            ivals: vec![],
+            rhythm: vec![],
+        };
+        let lines: Vec<Line> = (0..7).map(line).collect();
+        let songs = vec![
+            song_with(0, &["piano", "solo piano"], 0..2),
+            song_with(1, &["piano", "solo piano"], 2..3),
+            song_with(2, &["piano", "strings"], 3..5),
+            song_with(3, &["strings"], 5..7),
+        ];
+        let groups = line_groups(&songs, &lines);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].lines, 0..3);
+        assert_eq!(groups[0].notes, 15);
+        let cat = Catalog {
+            songs,
+            lines,
+            groups,
+            interval_idx: Default::default(),
+            abs_idx: Default::default(),
+            facets: Default::default(),
+            by_id: Default::default(),
+            note_count: 35,
+            build_ms: 0,
+        };
+        assert_eq!(cat.instrument_ranges(&["Piano".into()]), (vec![0..5], 25));
+        assert_eq!(cat.instrument_ranges(&["strings".into()]), (vec![3..7], 20));
+        assert_eq!(
+            cat.instrument_ranges(&["solo piano".into()]),
+            (vec![0..3], 15)
+        );
+        assert_eq!(cat.instrument_ranges(&["voice".into()]), (vec![], 0));
     }
 }

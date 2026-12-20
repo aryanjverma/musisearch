@@ -5,7 +5,7 @@
 //! musisearch [--corpus DIR] themes <song-id>
 //! musisearch [--corpus DIR] search [--mode any|exact] --notes "60:1,62:0.5,r:1,64:1" [--genre x] [--limit n] [--json]
 //! musisearch [--corpus DIR] bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute]
-//!     [--source any|melody|top] [--min-distinct N]
+//!     [--source any|melody|top] [--min-distinct N] [--instrument I]
 //!   top1/top10 = the source song ranked 1st / in the top 10; top1~/top10~ also accept a hit
 //!   whose matched passage is the identical melody in another score (duplicates, arrangements).
 //! musisearch import-pdmx --csv <PDMX.csv> --mxl-root <DIR> --out <DIR> [--limit N] [--allow-keyboard] [--all-instruments] [--no-content-dedup]
@@ -16,7 +16,7 @@ use musisearch_engine::search::{Filters, QueryNote};
 use musisearch_engine::{Catalog, CatalogLoadOptions, Mode, SearchOptions, SearchRequest, search};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: musisearch [--corpus DIR] [--index-file FILE] <index | build-index --out FILE | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--instrument i] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute] [--source any|melody|top] [--min-distinct N] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N] [--allow-keyboard] [--all-instruments] [--no-content-dedup]>";
+const USAGE: &str = "usage: musisearch [--corpus DIR] [--index-file FILE] <index | build-index --out FILE | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--instrument i] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute] [--source any|melody|top] [--min-distinct N] [--instrument I] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N] [--allow-keyboard] [--all-instruments] [--no-content-dedup]>";
 
 /// Tiny deterministic PRNG (xorshift64*), so benchmarks are reproducible without extra deps.
 struct Rng(u64);
@@ -112,7 +112,13 @@ fn equivalent_hit(
 
 /// Sample queries from real corpus lines (random line, random start), with an optional
 /// random transposition (any-key) and `errors` wrong notes (±1–2 semitones).
-fn sample_queries(cat: &Catalog, n: usize, spec: SampleSpec, rng: &mut Rng) -> Vec<BenchQuery> {
+fn sample_queries(
+    cat: &Catalog,
+    n: usize,
+    spec: SampleSpec,
+    instrument: Option<&str>,
+    rng: &mut Rng,
+) -> Vec<BenchQuery> {
     let SampleSpec {
         len,
         errors,
@@ -123,6 +129,15 @@ fn sample_queries(cat: &Catalog, n: usize, spec: SampleSpec, rng: &mut Rng) -> V
         .lines
         .iter()
         .filter(|l| l.notes.len() >= len && source.accepts(l))
+        .filter(|l| {
+            instrument.is_none_or(|i| {
+                cat.songs[l.song as usize]
+                    .meta
+                    .instruments
+                    .iter()
+                    .any(|x| x == i)
+            })
+        })
         .collect();
     if pool.is_empty() {
         return vec![];
@@ -194,19 +209,21 @@ fn run_bench_case(
     seed: usize,
     no_brute: bool,
     par_queries: bool,
+    instrument: Option<&str>,
 ) -> anyhow::Result<()> {
     let SampleSpec { len, errors, .. } = spec;
     let mut rng = Rng(seed as u64 | 1);
-    let base = sample_queries(cat, nq, spec, &mut rng);
+    let base = sample_queries(cat, nq, spec, instrument, &mut rng);
     anyhow::ensure!(
         !base.is_empty(),
         "no {:?} line has >= {len} notes",
         spec.source
     );
     println!(
-        "\nqueries: {} x {len} notes, {errors} wrong note(s), source {:?}, min distinct pitches {}, seed {seed}, threads {}",
+        "\nqueries: {} x {len} notes, {errors} wrong note(s), source {:?}, instrument filter {:?}, min distinct pitches {}, seed {seed}, threads {}",
         base.len(),
         spec.source,
+        instrument,
         spec.min_distinct,
         rayon::current_num_threads()
     );
@@ -267,7 +284,10 @@ fn run_bench_case(
                         SearchRequest {
                             notes,
                             mode,
-                            filters: None,
+                            filters: instrument.map(|i| Filters {
+                                instruments: Some(vec![i.to_string()]),
+                                ..Default::default()
+                            }),
                             limit: Some(10),
                             max_per_song: Some(1),
                         },
@@ -349,6 +369,12 @@ fn bench(
     let min_distinct = get("--min-distinct", 1);
     let suite = args.iter().any(|a| a == "--suite");
     let no_par = args.iter().any(|a| a == "--no-par");
+    let instrument = args
+        .iter()
+        .position(|a| a == "--instrument")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| s.to_lowercase());
+    let instrument = instrument.as_deref();
     print_index_stats(cat, load_stats);
     let empty_songs = cat.songs.iter().filter(|s| s.lines.is_empty()).count();
     if empty_songs > 0 {
@@ -363,7 +389,7 @@ fn bench(
                     source,
                     min_distinct,
                 };
-                run_bench_case(cat, nq, spec, seed, no_brute, !no_par)?;
+                run_bench_case(cat, nq, spec, seed, no_brute, !no_par, instrument)?;
             }
         }
     } else {
@@ -375,7 +401,7 @@ fn bench(
             source,
             min_distinct,
         };
-        run_bench_case(cat, nq, spec, seed, no_brute, !no_par)?;
+        run_bench_case(cat, nq, spec, seed, no_brute, !no_par, instrument)?;
     }
     Ok(())
 }

@@ -368,23 +368,43 @@ pub fn search(
     let max_per_song = req.max_per_song.unwrap_or(DEFAULT_MAX_PER_SONG).max(1);
     let has_filters = req.filters.as_ref().is_some_and(|f| !f.is_empty());
 
-    let (allowed, filtered_notes): (Option<Vec<bool>>, usize) = if has_filters {
-        let filters = req.filters.as_ref().unwrap();
-        let song_ok: Vec<bool> = cat
-            .songs
-            .iter()
-            .map(|s| filters::song_passes(s, filters))
-            .collect();
-        let allowed: Vec<bool> = cat.lines.iter().map(|l| song_ok[l.song as usize]).collect();
-        let notes: usize = cat
-            .lines
-            .iter()
-            .filter(|l| allowed[l.id as usize])
-            .map(|l| l.notes.len())
-            .sum();
-        (Some(allowed), notes)
-    } else {
-        (None, cat.note_count)
+    // Instrument filters become line ranges (songs are stored grouped by instrument set), so
+    // posting lists are sliced instead of scanned; other filters use a per-line mask.
+    let filters = req.filters.as_ref().filter(|_| has_filters);
+    let (ranges, range_notes): (Option<Vec<std::ops::Range<u32>>>, usize) =
+        match filters.and_then(Filters::instrument_list) {
+            Some(list) => {
+                let (r, n) = cat.instrument_ranges(list);
+                (Some(r), n)
+            }
+            None => (None, cat.note_count),
+        };
+    let (allowed, filtered_notes): (Option<Vec<bool>>, usize) = match filters {
+        Some(f) if f.has_non_instrument() => {
+            let song_ok: Vec<bool> = cat
+                .songs
+                .iter()
+                .map(|s| filters::song_passes(s, f))
+                .collect();
+            let allowed: Vec<bool> = cat.lines.iter().map(|l| song_ok[l.song as usize]).collect();
+            let notes: usize = cat
+                .lines
+                .iter()
+                .filter(|l| allowed[l.id as usize])
+                .map(|l| l.notes.len())
+                .sum();
+            (Some(allowed), notes)
+        }
+        _ => (None, range_notes),
+    };
+    let in_scope_lines = || -> Box<dyn Iterator<Item = &Line> + '_> {
+        match &ranges {
+            Some(rs) => Box::new(
+                rs.iter()
+                    .flat_map(|r| &cat.lines[r.start as usize..r.end as usize]),
+            ),
+            None => Box::new(cat.lines.iter()),
+        }
     };
 
     let exact = req.mode == Mode::Exact;
@@ -398,8 +418,8 @@ pub fn search(
 
     let (hits, considered): (Vec<Hit>, usize) = if brute {
         let lines: Vec<&Line> = match &allowed {
-            None => cat.lines.iter().collect(),
-            Some(mask) => cat.lines.iter().filter(|l| mask[l.id as usize]).collect(),
+            None => in_scope_lines().collect(),
+            Some(mask) => in_scope_lines().filter(|l| mask[l.id as usize]).collect(),
         };
         let hits = lines
             .par_iter()
@@ -440,21 +460,24 @@ pub fn search(
         } else {
             &cat.interval_idx
         };
-        let mut cands =
-            candidates::vote_filtered(index, &grams, allowed.as_deref(), q.pitches.len());
+        let scope = candidates::Scope {
+            ranges: ranges.as_deref(),
+            allowed: allowed.as_deref(),
+            // Only ranges shrink the posting lists, so only they shrink the limits (a mask
+            // skips postings while reading full-length lists). Notes ≈ postings per index.
+            postings: if ranges.is_some() {
+                range_notes.min(index.posting_count())
+            } else {
+                index.posting_count()
+            },
+        };
+        let mut cands = candidates::vote_filtered(index, &grams, &scope, q.pitches.len());
         // A complete exact diagonal already explains the query. Reserve the broader
         // fallback for queries whose retained candidates have incomplete gram support.
         if q.pitches.len() <= SHORT_QUERY_NOTES
             && !cands.iter().any(|c| c.exact_votes as usize >= grams.len())
         {
-            short::supplement(
-                index,
-                &q.pitches,
-                exact,
-                allowed.as_deref(),
-                &cat.lines,
-                &mut cands,
-            );
+            short::supplement(index, &q.pitches, exact, &scope, &cat.lines, &mut cands);
         }
         let qlen = q.pitches.len() as i64;
         // Verify sequentially with a single L1-resident scratch buffer: avoids rayon dispatch
@@ -600,8 +623,12 @@ mod tests {
         let query = prepare_query(&req.notes).unwrap();
         let grams =
             candidates::query_grams(&query.pitches, &query.ivals, false, IVAL_GRAM, ABS_GRAM);
-        let original =
-            candidates::vote_filtered(&cat.interval_idx, &grams, None, query.pitches.len());
+        let original = candidates::vote_filtered(
+            &cat.interval_idx,
+            &grams,
+            &candidates::Scope::all(&cat.interval_idx),
+            query.pitches.len(),
+        );
         assert!(
             original
                 .iter()

@@ -490,3 +490,17 @@ Candidate limits (`MAX_GRAM_POSTINGS`, `MAX_CANDIDATES`, the short-query budgets
 
 Without scaling, the all-instruments any-key numbers were 61.2 (8/0), 16.2 (8/1) and 52.4 (12/1) top-1; sqrt scaling gave 66.2 / 20.4 / 67.8 at about half the latency. The piano rows match the pre-change baseline within noise (the new ensemble line splitting only changes multi-part scores). 8-note any-key queries are inherently ambiguous at this size: top-1~ shows the exact melody is found, but other songs share it.
 
+### Instrument-filtered search
+
+Songs are stored grouped by instrument set (solo piano first), so each set owns a contiguous block of line ids and every (line-sorted) posting list is ordered the same way. An instrument filter becomes a handful of line ranges: posting lists are sliced with binary search instead of scanned through a mask, and the candidate limits are sized to the filtered postings. Other filters (tempo, key, time signature, genre) still use a per-line mask and full-size limits. No extra memory; the snapshot only has to be rebuilt once for the new order.
+
+Same bench (500 queries, seed 42, `--source top --min-distinct 3 --no-brute`), queries sampled from songs with the instrument and searched with `--instrument`; top-1 / top-10 · p50 / p95 ms:
+
+| All instruments corpus, query | no filter, any | `solo piano`, any | `solo piano`, exact | `strings`, any | `strings`, exact |
+|---|---|---|---|---|---|
+| 8 notes, 0 errors | 68.0 / 89.2 · 36 / 290 | 83.0 / 95.6 · 7 / 67 | 92.2 / 99.6 · 2 / 13 | 79.4 / 91.2 · 8 / 74 | 90.0 / 99.0 · 2 / 23 |
+| 8 notes, 1 error | 21.6 / 37.0 · 171 / 280 | 34.6 / 51.0 · 47 / 73 | 56.4 / 82.2 · 13 / 28 | 33.4 / 50.8 · 47 / 77 | 58.8 / 83.4 · 14 / 33 |
+| 12 notes, 1 error | 75.0 / 90.6 · 41 / 91 | 87.4 / 94.6 · 9 / 20 | 92.0 / 95.0 · 3 / 6 | 78.6 / 88.2 · 10 / 22 | 89.4 / 96.0 · 3 / 6 |
+
+A `solo piano` search on the 70k-song corpus is as fast and accurate as the old 16k solo-piano corpus (12 notes / 1 error: 87.4% vs 87.6% top-1). Unfiltered numbers differ slightly from the table above only because the new song order changes which queries are sampled.
+

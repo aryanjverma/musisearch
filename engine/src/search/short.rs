@@ -1,6 +1,6 @@
 //! Bounded, note-error-tolerant retrieval using the existing four-note indexes.
 
-use super::candidates::{Candidate, scale};
+use super::candidates::{Candidate, Scope, scale};
 use crate::config::{SHORT_CANDIDATES, SHORT_MAX_LIST, SHORT_POSTINGS_BUDGET};
 use crate::index::{NgramIndex, abs_key, ival_key};
 use crate::model::Line;
@@ -14,13 +14,13 @@ pub fn supplement(
     index: &NgramIndex,
     pitches: &[u8],
     exact: bool,
-    allowed: Option<&[bool]>,
+    scope: &Scope<'_>,
     lines: &[Line],
     candidates: &mut Vec<Candidate>,
 ) {
-    let max_list = scale(index, SHORT_MAX_LIST);
-    let budget = scale(index, SHORT_POSTINGS_BUDGET);
-    let max_candidates = scale(index, SHORT_CANDIDATES);
+    let max_list = scale(scope.postings, SHORT_MAX_LIST);
+    let budget = scale(scope.postings, SHORT_POSTINGS_BUDGET);
+    let max_candidates = scale(scope.postings, SHORT_CANDIDATES);
     let mut lists = Vec::new();
     for (qpos, notes) in pitches.windows(4).enumerate() {
         let key = |p: &[u8]| {
@@ -47,26 +47,27 @@ pub fn supplement(
         keys.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
         keys.dedup_by_key(|entry| entry.0);
         for (key, is_exact) in keys {
-            let postings = index.get(key);
-            if postings.is_empty() || postings.len() > max_list {
+            let parts = scope.restrict(index.get(key));
+            let n: usize = parts.iter().map(|p| p.len()).sum();
+            if n == 0 || n > max_list {
                 continue;
             }
             // Posting frequency is an inexpensive rarity proxy, not document frequency.
-            let idf = ((index.posting_count() as f64 / postings.len() as f64).ln() * 4.0) as u64;
+            let idf = ((scope.postings.max(1) as f64 / n as f64).ln() * 4.0) as u64;
             let weight = (idf.clamp(1, 63) * if is_exact { 2 } else { 1 }) as u8;
-            lists.push((qpos, postings, weight));
+            lists.push((qpos, parts, n, weight));
         }
     }
-    lists.sort_unstable_by_key(|(_, postings, _)| postings.len());
+    lists.sort_unstable_by_key(|l| l.2);
     let mut evidence: FxHashMap<u64, u64> = FxHashMap::default();
     let mut scanned = 0;
-    for (qpos, postings, weight) in lists {
-        if scanned + postings.len() > budget {
+    for (qpos, parts, n, weight) in lists {
+        if scanned + n > budget {
             break;
         }
-        scanned += postings.len();
-        for posting in postings {
-            if allowed.is_some_and(|mask| !mask[posting.line as usize]) {
+        scanned += n;
+        for posting in parts.into_iter().flatten() {
+            if !scope.allows(posting.line) {
                 continue;
             }
             let diag = posting.pos as i32 - qpos as i32;
@@ -166,14 +167,24 @@ mod tests {
                 let grams = super::super::candidates::query_grams(&query, &ivals, exact, 3, 4);
                 assert!(grams.iter().all(|&(_, key)| index.get(key).is_empty()));
                 let mut candidates = Vec::new();
-                supplement(&index, &query, exact, None, &lines, &mut candidates);
+                supplement(
+                    &index,
+                    &query,
+                    exact,
+                    &Scope::all(&index),
+                    &lines,
+                    &mut candidates,
+                );
                 assert!(candidates.iter().any(|c| c.line == 0 && c.diag == 0));
                 candidates.clear();
                 supplement(
                     &index,
                     &query,
                     exact,
-                    Some(&[false]),
+                    &Scope {
+                        allowed: Some(&[false]),
+                        ..Scope::all(&index)
+                    },
                     &lines,
                     &mut candidates,
                 );
@@ -196,7 +207,7 @@ mod tests {
             &index,
             &[65, 69, 68, 74, 70, 77],
             false,
-            None,
+            &Scope::all(&index),
             &lines,
             &mut candidates,
         );
@@ -220,7 +231,7 @@ mod tests {
             &index,
             &[60, 64, 62, 69],
             true,
-            None,
+            &Scope::all(&index),
             &lines,
             &mut candidates,
         );
@@ -237,7 +248,7 @@ mod tests {
             &index,
             &[60, 64, 62, 69],
             true,
-            None,
+            &Scope::all(&index),
             &lines,
             &mut candidates,
         );
