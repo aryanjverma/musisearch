@@ -1,0 +1,63 @@
+# systemd unit for the native musisearch-server binary.
+# Install:  sudo cp deploy/musisearch.service /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now musisearch
+# Config:   /etc/musisearch.env (see deploy/musisearch.env.example)
+# Logs:     journalctl -u musisearch -f
+
+[Unit]
+Description=musisearch melody search API
+Documentation=https://github.com/aryanjverma/musisearch/blob/main/docs/DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=musisearch
+Group=musisearch
+EnvironmentFile=/etc/musisearch.env
+ExecStart=/usr/local/bin/musisearch-server
+WorkingDirectory=/srv/musisearch
+Restart=always
+RestartSec=5
+# Loading the full PDMX snapshot (~650 MB) takes a few seconds;
+# a stale/missing snapshot triggers a full rebuild that can take minutes.
+TimeoutStartSec=600
+TimeoutStopSec=30
+KillSignal=SIGTERM
+
+# Memory: ~1 GB steady, ~1.6 GB peak while loading the snapshot.
+# If the snapshot is missing or stale the server rebuilds the index from the
+# corpus instead (~2.4 GB peak), so leave headroom for that.
+MemoryHigh=2500M
+MemoryMax=3G
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+# The server rewrites the snapshot here if it finds it stale.
+ReadWritePaths=/srv/musisearch/data
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,38 @@
+# /etc/caddy/Caddyfile — HTTPS in front of musisearch-server.
+# Replace api.example.com with your hostname (e.g. musisearch.duckdns.org).
+# Caddy gets and renews a Let's Encrypt certificate automatically; ports 80
+# and 443 must be reachable from the internet. Reload: sudo systemctl reload caddy
+
+{
+	# Email for certificate expiry notices (optional but recommended).
+	# email you@example.com
+}
+
+api.example.com {
+	encode zstd gzip
+
+	# Search requests are small JSON bodies.
+	request_body {
+		max_size 1MB
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		# Fail fast with 502 if the server is down or still loading.
+		transport http {
+			dial_timeout 5s
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	log {
+		output stderr
+		format console
+	}
+}
