@@ -71,6 +71,22 @@ cargo run --release --bin musisearch-server -- --corpus /path/to/corpus --index-
 
 Check `http://localhost:8080/api/health` (`buildMs` reflects load or build time).
 
+#### Deploying the server
+
+Each flag that takes a value has an environment variable, so systemd or Docker can configure the server through env alone. A flag wins over its env variable. Run `musisearch-server --help` for the full list.
+
+| Flag | Env | Default |
+|---|---|---|
+| `--corpus DIR` | `MUSISEARCH_CORPUS` | `../corpus` |
+| `--index-file FILE` | `MUSISEARCH_INDEX_FILE` | none |
+| `--host ADDR` | `MUSISEARCH_HOST` | `127.0.0.1` |
+| `--port N` | `MUSISEARCH_PORT` | `8080` |
+| `--allow-origin ORIGIN` (repeatable; `'*'` = any origin, dev only) | `MUSISEARCH_ALLOWED_ORIGINS` (comma-separated) | `http://localhost:5173,http://127.0.0.1:5173` |
+| `--rate-limit N` (search requests/min per IP; GET routes get 10×; `0` disables) | `MUSISEARCH_RATE_LIMIT` | `60` |
+| `--trust-proxy` (client IP = left-most `X-Forwarded-For`) | `MUSISEARCH_TRUST_PROXY=1` | off (socket peer) |
+
+Set `--trust-proxy` only behind a reverse proxy such as Caddy that sets `X-Forwarded-For` itself. Without a proxy, clients can forge that header. Fixed limits: a search body may be at most 64 KB (413 otherwise) and hold at most 256 notes and rests (400 otherwise), and each request times out after 10 s (503). Responses are gzip- or brotli-compressed when the client accepts it. The server shuts down gracefully on Ctrl+C or SIGTERM.
+
 ### Web app
 ```sh
 cd web
