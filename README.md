@@ -93,7 +93,7 @@ cd web
 npm install
 npm run dev
 ```
-Open [http://localhost:5173](http://localhost:5173). To work on the UI without the engine running, run `npm run dev:mock`.
+Open [http://localhost:5173](http://localhost:5173). To work on the UI without the engine running, run `npm run dev:mock`. To point it at another server or deploy it as a static site (e.g. Cloudflare Pages), see [`web/README.md`](web/README.md).
 
 ### CLI
 ```sh

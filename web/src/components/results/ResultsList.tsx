@@ -1,3 +1,4 @@
+import { API_IS_LOCAL } from '../../api/client'
 import type { SearchResponse } from '../../api/types'
 import type { Playback } from '../../hooks/usePlayback'
 import { ResultCard } from './ResultCard'
@@ -28,7 +29,7 @@ export function ResultsList({ state, playback, onRetry, hasFilters }: Props) {
       <div className="empty-state error-state" role="alert">
         <h2>Search failed</h2>
         <p>{state.message}</p>
-        {state.code === 'network' && (
+        {state.code === 'network' && API_IS_LOCAL && (
           <p className="muted small">
             Start the server (<code>cargo run --bin musisearch-server</code> in <code>engine/</code>) or run the UI with{' '}
             <code>npm run dev:mock</code>.

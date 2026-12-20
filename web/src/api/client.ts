@@ -1,5 +1,5 @@
+import { ApiError, apiErrorFromResponse, isLocalApiBase, networkError, timeoutError } from './errors'
 import type {
-  ApiErrorBody,
   FacetsResponse,
   HealthResponse,
   LineNotesResponse,
@@ -10,50 +10,53 @@ import type {
   SongSummary,
 } from './types'
 
-export const MOCK_MODE = import.meta.env.VITE_MOCK === '1' || import.meta.env.VITE_MOCK === 'true'
+export { ApiError, errorMessage } from './errors'
+
+/**
+ * Fixture data instead of the server (`npm run dev:mock`). Never in production builds: `import.meta.env.PROD`
+ * is a build-time constant, so the mock module is tree-shaken out of `vite build` even if VITE_MOCK is set.
+ */
+export const MOCK_MODE = !import.meta.env.PROD && (import.meta.env.VITE_MOCK === '1' || import.meta.env.VITE_MOCK === 'true')
 export const API_BASE = String(import.meta.env.VITE_API_BASE || 'http://localhost:8080').replace(/\/+$/, '')
+/** The API runs on this machine (local development): errors may include setup hints. */
+export const API_IS_LOCAL = isLocalApiBase(API_BASE)
 
-/** An error from the API (status + code from the §4 error body), or a network failure (status 0, code "network"). */
-export class ApiError extends Error {
-  readonly status: number
-  readonly code: string
-
-  constructor(status: number, code: string, message: string) {
-    super(message)
-    this.name = 'ApiError'
-    this.status = status
-    this.code = code
-  }
-}
-
-function isErrorBody(x: unknown): x is ApiErrorBody {
-  if (typeof x !== 'object' || x === null) return false
-  const e = (x as { error?: unknown }).error
-  return typeof e === 'object' && e !== null && typeof (e as { message?: unknown }).message === 'string'
-}
+/** Give up on a request that hasn't completed in this long (cold starts, overloaded server). */
+const REQUEST_TIMEOUT_MS = 20_000
 
 async function toApiError(res: Response): Promise<ApiError> {
   const text = await res.text().catch(() => '')
-  try {
-    const body: unknown = JSON.parse(text)
-    if (isErrorBody(body)) return new ApiError(res.status, body.error.code, body.error.message)
-  } catch {
-    // not JSON
-  }
-  const code = res.status === 404 ? 'not_found' : res.status >= 500 ? 'internal' : 'bad_request'
-  return new ApiError(res.status, code, text.trim() || `${res.status} ${res.statusText}`)
+  return apiErrorFromResponse(res.status, res.statusText, text, res.headers.get('Retry-After'))
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  let res: Response
+/**
+ * fetch + JSON with the API's error handling. A caller's `signal` aborting rethrows the AbortError; the
+ * request's own timeout becomes ApiError "timeout"; any other failure to get a response is ApiError "network".
+ */
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const outer = init.signal ?? undefined
+  const ctrl = new AbortController()
+  const forward = () => ctrl.abort(outer?.reason)
+  if (outer?.aborted) forward()
+  else outer?.addEventListener('abort', forward, { once: true })
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    ctrl.abort()
+  }, REQUEST_TIMEOUT_MS)
   try {
-    res = await fetch(API_BASE + path, init)
+    const res = await fetch(API_BASE + path, { ...init, signal: ctrl.signal })
+    if (!res.ok) throw await toApiError(res)
+    return (await res.json()) as T
   } catch (e) {
-    if ((e as Error).name === 'AbortError') throw e
-    throw new ApiError(0, 'network', `Can't reach the musisearch server at ${API_BASE}. Is it running?`)
+    if (e instanceof ApiError) throw e
+    if (outer?.aborted) throw e
+    if (timedOut) throw timeoutError()
+    throw networkError(API_BASE)
+  } finally {
+    clearTimeout(timer)
+    outer?.removeEventListener('abort', forward)
   }
-  if (!res.ok) throw await toApiError(res)
-  return (await res.json()) as T
 }
 
 function qs(params: Record<string, string | number | undefined | null>): string {
@@ -63,7 +66,7 @@ function qs(params: Record<string, string | number | undefined | null>): string 
   return s ? `?${s}` : ''
 }
 
-// Mock implementation is loaded lazily so it isn't in the production bundle unless VITE_MOCK=1.
+// Mock implementation is loaded lazily, and only in dev with VITE_MOCK=1, so it never reaches the production bundle.
 const mock = MOCK_MODE ? import('./mock') : null
 
 export async function getHealth(): Promise<HealthResponse> {
@@ -134,13 +137,4 @@ export function fetchSongFile(song: SongSummary): Promise<string | Blob> {
   fileCache.set(song.id, p)
   p.catch(() => fileCache.delete(song.id))
   return p
-}
-
-export function errorMessage(e: unknown): string {
-  if (e instanceof ApiError) {
-    if (e.code === 'query_too_short') return `Query too short: ${e.message}`
-    return e.message
-  }
-  if (e instanceof Error) return e.message
-  return String(e)
 }

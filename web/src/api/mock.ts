@@ -3,7 +3,7 @@
 
 import { keySigName, measureQuarters } from '../lib/music'
 import { notesToMusicXml } from '../lib/musicxml'
-import { ApiError } from './client'
+import { ApiError } from './errors'
 import type {
   FacetsResponse,
   HealthResponse,
