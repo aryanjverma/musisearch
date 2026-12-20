@@ -17,7 +17,7 @@ import type { TimeSig } from '../../api/types'
 import type { DurationName } from '../../lib/music'
 import { autoClef, layoutMeasures, topLineDiatonic, type Piece } from '../../lib/notation'
 import { clampMidi, diatonicIndex, diatonicToMidi, keyVex, LETTERS, spell, spelledName } from '../../lib/pitch'
-import { highlightTarget, noteQuarters, type ClefSetting, type EditorNote } from '../../state/queryReducer'
+import { editTarget, noteQuarters, type ClefSetting, type EditorNote } from '../../state/queryReducer'
 
 /** Pixels per VexFlow unit (VexFlow draws a 10-unit staff space); shrinks down to MIN_SCALE to fit a dense measure. */
 const SCALE = 1.35
@@ -330,16 +330,16 @@ function engrave(host: HTMLDivElement, input: EngraveInput): Geo {
 interface Props {
   notes: EditorNote[]
   selected: number | null
+  /** Selected range [lo, hi]; wider than one note after Shift selection. */
+  range: [number, number] | null
   cursor: number
-  inputMode: boolean
   value: DurationName
   keyFifths: number
   timeSig: TimeSig
   clef: ClefSetting
   playingIndex: number | null
   onInsert: (midi: number) => void
-  onSelect: (index: number | null) => void
-  onSetCursor: (index: number) => void
+  onSelect: (index: number, extend: boolean) => void
   onSetPitch: (index: number, midi: number) => void
   onPreview: (midi: number) => void
 }
@@ -393,10 +393,12 @@ export function StaffEditor(p: Props) {
     [p.notes, dragShow],
   )
 
-  const { selected, cursor, inputMode, playingIndex, keyFifths, timeSig } = p
+  const { selected, playingIndex, keyFifths, timeSig } = p
+  const lo = p.range?.[0] ?? -1
+  const hi = p.range?.[1] ?? -1
   const highlighted = useMemo(
-    () => highlightTarget({ notes: p.notes, selected, cursor, inputMode }),
-    [p.notes, selected, cursor, inputMode],
+    () => editTarget({ notes: p.notes, selected }),
+    [p.notes, selected],
   )
   useLayoutEffect(() => {
     const host = hostRef.current
@@ -408,13 +410,13 @@ export function StaffEditor(p: Props) {
         timeSig,
         clef,
         width,
-        colorOf: (i) => (i === playingIndex ? PLAY_COLOR : i === highlighted ? SELECT_COLOR : null),
+        colorOf: (i) => (i === playingIndex ? PLAY_COLOR : i === highlighted || (i >= lo && i <= hi) ? SELECT_COLOR : null),
       })
       setGeo(g)
     } catch (e) {
       console.warn('staff engraving failed', e)
     }
-  }, [shown, highlighted, playingIndex, keyFifths, timeSig, clef, width, fontReady])
+  }, [shown, highlighted, lo, hi, playingIndex, keyFifths, timeSig, clef, width, fontReady])
 
   const yOf = (system: number, d: number) => {
     const s = geo!.systems[system]
@@ -476,7 +478,7 @@ export function StaffEditor(p: Props) {
       }
       return
     }
-    if (!p.inputMode || hitNote(x, y) !== null) {
+    if (hitNote(x, y) !== null) {
       setHover(null)
       return
     }
@@ -492,7 +494,8 @@ export function StaffEditor(p: Props) {
     const { x, y } = local(e)
     const hit = hitNote(x, y)
     if (hit !== null) {
-      p.onSelect(hit)
+      p.onSelect(hit, e.shiftKey)
+      if (e.shiftKey) return
       const midi = p.notes[hit]?.midi
       const g = firstPiece(hit)
       if (midi != null && g) {
@@ -508,19 +511,9 @@ export function StaffEditor(p: Props) {
       }
       return
     }
-    if (p.inputMode) {
-      const system = caret ? caret.system : systemAt(y)
-      p.onInsert(clampMidi(diatonicToMidi(diatonicAt(system, y), p.keyFifths)))
-      return
-    }
-    // Normal mode: click between notes moves the caret there.
-    const sys = systemAt(y)
-    let index = 0
-    p.notes.forEach((_, i) => {
-      const g = firstPiece(i)
-      if (g && (g.system < sys || (g.system === sys && g.x + g.w / 2 < x))) index = i + 1
-    })
-    p.onSetCursor(index)
+    // Empty staff: add a note at that pitch right after the selected note.
+    const system = caret ? caret.system : systemAt(y)
+    p.onInsert(clampMidi(diatonicToMidi(diatonicAt(system, y), p.keyFifths)))
   }
 
   const endDrag = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -531,15 +524,15 @@ export function StaffEditor(p: Props) {
     setDragShow(null)
   }
 
-  const ghost = p.inputMode && hover && geo && caret && dragShow === null ? hover : null
+  const ghost = hover && geo && caret && dragShow === null ? hover : null
   const ghostMidi = ghost ? clampMidi(diatonicToMidi(ghost.d, p.keyFifths)) : null
 
   return (
     <div
       ref={wrapRef}
-      className={`staff-editor ${p.inputMode ? 'input-mode' : ''}`}
+      className="staff-editor input-mode"
       tabIndex={0}
-      aria-label={`Melody staff editor${p.inputMode ? ' (note-input mode)' : ''}`}
+      aria-label="Melody staff editor"
     >
       <div ref={hostRef} className="staff-vex" aria-hidden="true" />
       {geo && (
@@ -553,12 +546,22 @@ export function StaffEditor(p: Props) {
           onPointerUp={endDrag}
           onPointerCancel={endDrag}
           onPointerLeave={() => setHover(null)}
-          style={{ cursor: p.inputMode ? 'crosshair' : 'default' }}
+          style={{ cursor: 'crosshair' }}
         >
           {geo.pieces.map((g, i) => (
             <rect key={i} className="staff-hit" x={g.x - 3} y={g.y - 3} width={g.w + 6} height={g.h + 6} />
           ))}
-          {caret && p.inputMode && (
+          {geo && hi > lo &&
+            geo.systems.map((sys, si) => {
+              const ps = geo.pieces.filter((g) => g.system === si && g.noteIndex >= lo && g.noteIndex <= hi)
+              if (ps.length === 0) return null
+              const x0 = Math.min(...ps.map((g) => g.x)) - 6
+              const x1 = Math.max(...ps.map((g) => g.x + g.w)) + 6
+              return (
+                <rect key={`range-${si}`} className="staff-range" x={x0} y={sys.top - SPACE} width={x1 - x0} height={SPACE * 6} rx={3} />
+              )
+            })}
+          {caret && hi <= lo && (
             <rect
               className="staff-caret"
               x={caret.x - 1.5}

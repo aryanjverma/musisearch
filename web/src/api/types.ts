@@ -168,6 +168,16 @@ export interface SearchResult {
   transposition: number
   themeId: number | null
   matchedNotes: MatchedNote[]
+  /** Matches of the query in this song, including this one (repeats of a theme, etc.). */
+  matchCount: number
+  /** The other matches in this song, best first. */
+  repeats: RepeatMatch[]
+}
+
+export interface RepeatMatch {
+  lineId: number
+  span: Span
+  score: number
 }
 
 export interface SearchResponse {

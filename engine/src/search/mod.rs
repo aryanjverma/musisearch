@@ -175,6 +175,17 @@ pub struct Hit {
     pub theme_id: Option<u32>,
     pub t_start: f64,
     pub t_end: f64,
+    /// Other matches in the same song (repeats), best first; filled by ranking.
+    pub repeats: Vec<Repeat>,
+}
+
+/// Another match of the query in the same song as a [`Hit`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Repeat {
+    pub line: u32,
+    pub start: usize,
+    pub end: usize,
+    pub score: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -335,6 +346,7 @@ fn verify(
             theme_id,
             t_start: line.notes[start].onset,
             t_end: line.notes[end].onset,
+            repeats: Vec::new(),
         };
         score::passes(&hit).then_some(hit)
     })
@@ -378,7 +390,8 @@ pub fn search(
         && (opts.force_brute
             || filtered_notes <= BRUTE_FORCE_MAX_NOTES
             || grams.len() < MIN_GRAMS_FOR_INDEX);
-    let per_line = max_per_song;
+    let _ = max_per_song; // results are grouped per song (see score::rank)
+    let per_line = HITS_PER_LINE;
 
     let (hits, considered): (Vec<Hit>, usize) = if brute {
         let lines: Vec<&Line> = match &allowed {
@@ -468,7 +481,7 @@ pub fn search(
         (hits, cands.len())
     };
 
-    let hits = score::rank(hits, max_per_song, limit);
+    let hits = score::rank(hits, limit);
     let took_ms = t.elapsed().as_secs_f64() * 1000.0;
     if took_ms > 1_000.0 {
         tracing::warn!(

@@ -16,9 +16,9 @@ import { spell, spelledName } from './lib/pitch'
 import {
   canRedo,
   canUndo,
-  canStartTriplet,
+  canMakeTriplet,
+  selectionRange,
   editTarget,
-  highlightTarget,
   initialQueryState,
   MAX_QUERY_NOTES,
   MIN_QUERY_NOTES,
@@ -151,8 +151,6 @@ export default function App() {
   const runCommand = useCallback(
     (cmd: KeyCommand) => {
       switch (cmd.type) {
-        case 'toggleInput':
-          return dispatch({ type: 'toggleInputMode' })
         case 'escape':
           return dispatch({ type: 'escape' })
         case 'letter':
@@ -162,7 +160,7 @@ export default function App() {
         case 'dot':
           return dispatch({ type: 'toggleDot' })
         case 'triplet':
-          return dispatch({ type: 'startTriplet' })
+          return dispatch({ type: 'makeTriplet' })
         case 'rest':
           return dispatch({ type: 'addRest' })
         case 'transpose':
@@ -170,9 +168,15 @@ export default function App() {
         case 'accidental':
           return dispatch({ type: 'accidental', kind: cmd.kind })
         case 'left':
-          return dispatch({ type: 'moveLeft' })
+          return dispatch({ type: 'moveLeft', extend: cmd.extend })
         case 'right':
-          return dispatch({ type: 'moveRight' })
+          return dispatch({ type: 'moveRight', extend: cmd.extend })
+        case 'home':
+          return dispatch({ type: 'moveTo', to: 'start', extend: cmd.extend })
+        case 'end':
+          return dispatch({ type: 'moveTo', to: 'end', extend: cmd.extend })
+        case 'selectAll':
+          return dispatch({ type: 'selectAll' })
         case 'backspace':
           return dispatch({ type: 'backspace' })
         case 'delete':
@@ -228,7 +232,8 @@ export default function App() {
     return a
   }, [flash, q, playback.playingId, playback.activeIndex])
 
-  const targetIndex = highlightTarget(q)
+  const targetIndex = editTarget(q)
+  const range = selectionRange(q)
   const targetNote = targetIndex !== null ? q.notes[targetIndex] : null
   const targetSummary =
     targetIndex !== null && targetNote
@@ -267,20 +272,19 @@ export default function App() {
               </div>
             </div>
             <NoteInputToolbar
-              inputMode={q.inputMode}
               value={q.value}
               dotted={q.dotted}
               tripletActive={q.tripletEntry !== null}
-              tripletAllowed={canStartTriplet(q)}
-              dotDisabled={q.tripletEntry !== null || targetNote?.triplet !== undefined}
-              onTriplet={() => dispatch({ type: 'startTriplet' })}
+              tripletAllowed={canMakeTriplet(q)}
+              dotDisabled={targetNote?.triplet !== undefined}
+              rhythmLocked={range !== null && range[1] > range[0]}
+              onTriplet={() => dispatch({ type: 'makeTriplet' })}
               editingSelected={q.selected !== null}
               canUndo={canUndo(q)}
               canRedo={canRedo(q)}
               keyFifths={q.keyFifths}
               timeSig={q.timeSig}
               clef={q.clef}
-              onToggleInput={() => dispatch({ type: 'toggleInputMode' })}
               onValue={(value) => dispatch({ type: 'setDuration', value })}
               onToggleDot={() => dispatch({ type: 'toggleDot' })}
               onRest={() => dispatch({ type: 'addRest' })}
@@ -294,36 +298,27 @@ export default function App() {
             <StaffEditor
               notes={q.notes}
               selected={q.selected}
+              range={selectionRange(q)}
               cursor={q.cursor}
-              inputMode={q.inputMode}
               value={q.value}
               keyFifths={q.keyFifths}
               timeSig={q.timeSig}
               clef={q.clef}
               playingIndex={playback.playingId === QUERY_PLAY_ID ? playback.activeIndex : null}
               onInsert={(midi) => dispatch({ type: 'insertNote', midi })}
-              onSelect={(index) => dispatch({ type: 'select', index })}
-              onSetCursor={(index) => dispatch({ type: 'setCursor', index })}
+              onSelect={(index, extend) => dispatch({ type: 'select', index, extend })}
               onSetPitch={(index, midi) => dispatch({ type: 'setPitch', index, midi })}
               onPreview={(midi) => void previewNote(midi, 0.5)}
             />
             <div className="staff-status muted">
               <span aria-live="polite">
-                {q.inputMode ? (
-                  <>
-                    <span className="mode-badge">Note input</span>{' '}
-                    {targetSummary
-                      ? `${targetSummary} — letters, ↑/↓${targetNote?.triplet === undefined ? ' or . ' : ' '}to edit`
-                      : '— click the staff or type letter keys'}
-                  </>
-                ) : q.selected !== null ? (
-                  <>
-                    {targetSummary ?? `Note ${q.selected + 1}`} selected — letters, ↑/↓
-                    {targetNote?.triplet === undefined ? ', . ' : ' '}or drag to edit
-                  </>
-                ) : (
-                  <>Click a note to select, or press N for note input</>
-                )}
+                {range && range[1] > range[0]
+                  ? `Notes ${range[0] + 1}–${range[1] + 1} selected — ↑/↓ move them, Backspace deletes, Esc for one note`
+                  : q.tripletEntry
+                    ? 'Triplet — type the next note (A–G, or 0 for a rest)'
+                    : targetSummary
+                      ? `${targetSummary} — A–G or a staff click adds after it; ${targetNote?.triplet === undefined ? '1–7, . and T change it; ' : ''}Shift+←/→ selects more`
+                      : 'Click the staff or type A–G to add notes'}
               </span>
               <span className="staff-count">
                 {q.notes.length} {q.notes.length === 1 ? 'note' : 'notes'}
@@ -334,7 +329,7 @@ export default function App() {
               onNote={(midi) => dispatch({ type: 'addNote', midi })}
               open={pianoOpen}
               onToggle={() => setPianoOpen((o) => !o)}
-              replacing={q.selected !== null}
+              replacing={false}
             />
             {q.notes.length >= MAX_QUERY_NOTES && (
               <p className="warn small">A query can have at most {MAX_QUERY_NOTES} notes.</p>

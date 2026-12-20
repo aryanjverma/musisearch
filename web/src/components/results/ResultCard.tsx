@@ -57,6 +57,12 @@ export function ResultCard({ result, mode, playback }: Props) {
             </span>
           </>
         )}
+        {result.matchCount > 1 && (
+          <span className="sep repeat-count" title={`Also at ${result.repeats.map((r) => measureRange(r.span)).join(', ')}`}>
+            {result.matchCount} matches in this song (also {result.repeats.slice(0, 3).map((r) => measureRange(r.span)).join(', ')}
+            {result.repeats.length > 3 ? `, +${result.repeats.length - 3} more` : ''})
+          </span>
+        )}
         {song.genres.length > 0 && <span className="sep">{song.genres.join(', ')}</span>}
         <span className="sep">{song.format === 'musicxml' ? 'MusicXML' : 'MIDI'}</span>
       </div>

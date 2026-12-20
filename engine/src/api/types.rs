@@ -198,6 +198,18 @@ pub struct SearchResult {
     pub transposition: i32,
     pub theme_id: Option<u32>,
     pub matched_notes: Vec<MatchedNote>,
+    /// Matches in this song including this one (1 + repeats).
+    pub match_count: usize,
+    /// The other matches in this song, best first.
+    pub repeats: Vec<RepeatDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepeatDto {
+    pub line_id: u32,
+    pub span: SpanDto,
+    pub score: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -353,6 +365,19 @@ pub fn search_result(cat: &Catalog, out: &SearchOutput, rank: usize, h: &Hit) ->
             .map(|i| MatchedNote {
                 note: note_out(&line.notes[i]),
                 query_index: qmap.get(&i).copied(),
+            })
+            .collect(),
+        match_count: 1 + h.repeats.len(),
+        repeats: h
+            .repeats
+            .iter()
+            .map(|r| {
+                let rl = &cat.lines[r.line as usize];
+                RepeatDto {
+                    line_id: r.line,
+                    span: Span::from_notes(song, &rl.notes[r.start], &rl.notes[r.end]).into(),
+                    score: round(r.score, 4),
+                }
             })
             .collect(),
     }

@@ -35,12 +35,13 @@ const TIME_SIGNATURES: TimeSig[] = [
 ]
 
 interface Props {
-  inputMode: boolean
   value: DurationName
   dotted: boolean
   tripletActive: boolean
   tripletAllowed: boolean
   dotDisabled: boolean
+  /** Several notes selected: note values, dot and triplet don't apply. */
+  rhythmLocked: boolean
   onTriplet: () => void
   editingSelected: boolean
   canUndo: boolean
@@ -48,7 +49,6 @@ interface Props {
   keyFifths: number
   timeSig: TimeSig
   clef: ClefSetting
-  onToggleInput: () => void
   onValue: (v: DurationName) => void
   onToggleDot: () => void
   onRest: () => void
@@ -81,21 +81,6 @@ const keepFocus = (e: MouseEvent) => e.preventDefault()
 export function NoteInputToolbar(p: Props) {
   return (
     <div className="nit" role="toolbar" aria-label="Note input">
-      <div className="nit-group">
-        <button
-          type="button"
-          className={`nit-btn nit-mode ${p.inputMode ? 'on' : ''}`}
-          aria-pressed={p.inputMode}
-          title="Note-input mode (N) — click the staff or type A–G to add notes; Esc to leave"
-          onMouseDown={keepFocus}
-          onClick={p.onToggleInput}
-        >
-          <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
-            <path d="M3 17l1-4L13.5 3.5l3 3L7 16z M12 5l3 3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
-          </svg>
-          <span>N</span>
-        </button>
-      </div>
       <div className="nit-group" role="radiogroup" aria-label="Note value">
         {TOOLBAR_DURATIONS.map((d) => (
           <button
@@ -105,7 +90,8 @@ export function NoteInputToolbar(p: Props) {
             aria-checked={p.value === d}
             aria-label={`${DURATION_LABEL[d]} note`}
             className={`nit-btn ${p.value === d ? 'on' : ''}`}
-            title={`${DURATION_LABEL[d]} note (${DURATION_KEY[d]})`}
+            disabled={p.rhythmLocked}
+            title={`${DURATION_LABEL[d]} note (${DURATION_KEY[d]}) — changes the selected note`}
             onMouseDown={keepFocus}
             onClick={() => p.onValue(d)}
           >
@@ -118,7 +104,7 @@ export function NoteInputToolbar(p: Props) {
           className={`nit-btn ${p.dotted ? 'on' : ''}`}
           aria-pressed={p.dotted}
           aria-label="Dotted"
-          disabled={p.dotDisabled}
+          disabled={p.dotDisabled || p.rhythmLocked}
           title="Augmentation dot (.)"
           onMouseDown={keepFocus}
           onClick={p.onToggleDot}
@@ -129,13 +115,14 @@ export function NoteInputToolbar(p: Props) {
         <button type="button" className={`nit-btn ${p.tripletActive ? 'on' : ''}`}
           aria-label="Triplet" aria-pressed={p.tripletActive}
           disabled={!p.tripletActive && !p.tripletAllowed}
-          title="Triplet (Ctrl+3): half, quarter, eighth or sixteenth; must fit before the bar line. Delete turns a triplet note into a rest."
+          title="Triplet (T): turns the selected note into 3 notes lasting as long — quarter → triplet eighths, half → triplet quarters. Delete a triplet's rest to remove the triplet."
           onMouseDown={keepFocus} onClick={p.onTriplet}>
-          <span aria-hidden="true">3</span>
+          <span className="nit-tuplet" aria-hidden="true">3</span>
+          <kbd>T</kbd>
         </button>
       </div>
       <div className="nit-group">
-        <button type="button" className="nit-btn" aria-label="Rest" title={p.editingSelected ? 'Turn the selected note into a rest (0)' : 'Enter a rest (0)'} onMouseDown={keepFocus} onClick={p.onRest}>
+        <button type="button" className="nit-btn" aria-label="Rest" title={p.editingSelected ? 'Add a rest after the selected note (0)' : 'Add a rest (0)'} onMouseDown={keepFocus} onClick={p.onRest}>
           <Glyph char={REST_GLYPH} baseline={17} />
           <kbd>0</kbd>
         </button>
@@ -147,7 +134,7 @@ export function NoteInputToolbar(p: Props) {
             type="button"
             className="nit-btn"
             aria-label={k}
-            title={`${k[0].toUpperCase()}${k.slice(1)} on the selected / last note (${ACC_KEY[k]})`}
+            title={`${k[0].toUpperCase()}${k.slice(1)} on the selected note (${ACC_KEY[k]})`}
             onMouseDown={keepFocus}
             onClick={() => p.onAccidental(k)}
           >

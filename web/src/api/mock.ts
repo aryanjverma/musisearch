@@ -473,18 +473,24 @@ export async function mockSearch(req: SearchRequest, signal?: AbortSignal): Prom
           transposition,
           themeId: inTheme ? inTheme.themeId : null,
           matchedNotes,
+          matchCount: 1,
+          repeats: [],
         })
       }
     }
-    // Best first, drop hits overlapping a better one in the same song, cap per song.
+    // One result per song, like the engine: best match first, non-overlapping near-equal matches are repeats.
     hits.sort((a, b) => b.score - a.score)
     const kept: SearchResult[] = []
     for (const h of hits) {
       const overlaps = kept.some((k) => h.span.startMeasure <= k.span.endMeasure && h.span.endMeasure >= k.span.startMeasure)
       if (!overlaps) kept.push(h)
-      if (kept.length >= (req.maxPerSong ?? 3)) break
     }
-    results.push(...kept)
+    if (kept.length > 0) {
+      const [best, ...rest] = kept
+      const repeats = rest.filter((h) => h.score >= best.score - 0.05).map((h) => ({ lineId: h.line.lineId, span: h.span, score: h.score }))
+      const boosted = Math.min(1, best.score + 0.01 * Math.min(repeats.length, 4))
+      results.push({ ...best, score: boosted, matchCount: 1 + repeats.length, repeats })
+    }
   }
 
   results.sort((a, b) => b.score - a.score)

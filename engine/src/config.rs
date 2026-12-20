@@ -56,7 +56,17 @@ pub const NO_RHYTHM_SCORE: f64 = 0.5;
 /// Result limits.
 pub const DEFAULT_LIMIT: usize = 20;
 pub const MAX_LIMIT: usize = 100;
+/// Accepted for API compatibility; results are now one per song (repeats are grouped, see below).
 pub const DEFAULT_MAX_PER_SONG: usize = 3;
+/// Brute-force verification keeps up to this many alignments per line, so repeats can be counted.
+pub const HITS_PER_LINE: usize = 8;
+
+/// Repeats: other non-overlapping matches in the same song count as repeats when they score
+/// within this margin of the song's best match.
+pub const REPEAT_SCORE_MARGIN: f64 = 0.05;
+/// Ranking bonus per extra repeat, and how many extra repeats can add to it.
+pub const REPEAT_BOOST: f64 = 0.005;
+pub const REPEAT_BOOST_MAX_EXTRA: usize = 4;
 
 /// Themes.
 pub const THEME_GRAM: usize = 6;

@@ -18,9 +18,9 @@ describe('MuseScore keymap', () => {
     expect(key('KeyW')).toBeNull() // old piano-row keys are gone
   })
 
-  it('maps N / Esc to note-input mode toggle / exit', () => {
-    expect(key('KeyN')).toEqual({ type: 'toggleInput' })
-    expect(key('KeyN', { key: 'n' })).toEqual({ type: 'toggleInput' })
+  it('has no note-input mode key; Esc is still mapped', () => {
+    expect(key('KeyN')).toBeNull()
+    expect(key('KeyN', { key: 'n' })).toBeNull()
     expect(key('Escape')).toEqual({ type: 'escape' })
   })
 
@@ -44,8 +44,12 @@ describe('MuseScore keymap', () => {
     expect(key('ArrowDown')).toEqual({ type: 'transpose', semitones: -1 })
     expect(key('ArrowUp', { ctrlKey: true })).toEqual({ type: 'transpose', semitones: 12 })
     expect(key('ArrowDown', { metaKey: true })).toEqual({ type: 'transpose', semitones: -12 })
-    expect(key('ArrowLeft')).toEqual({ type: 'left' })
-    expect(key('ArrowRight')).toEqual({ type: 'right' })
+    expect(key('ArrowLeft')).toEqual({ type: 'left', extend: false })
+    expect(key('ArrowRight')).toEqual({ type: 'right', extend: false })
+    expect(key('ArrowLeft', { shiftKey: true })).toEqual({ type: 'left', extend: true })
+    expect(key('ArrowRight', { shiftKey: true })).toEqual({ type: 'right', extend: true })
+    expect(key('End', { shiftKey: true })).toEqual({ type: 'end', extend: true })
+    expect(key('KeyA', { ctrlKey: true, key: 'a' })).toEqual({ type: 'selectAll' })
   })
 
   it('maps accidentals, deletion, play and search', () => {
@@ -67,7 +71,6 @@ describe('MuseScore keymap', () => {
   })
 
   it('leaves other modifier shortcuts, Shift+letters and auto-repeat alone', () => {
-    expect(key('KeyA', { ctrlKey: true, key: 'a' })).toBeNull()
     expect(key('KeyC', { metaKey: true, key: 'c' })).toBeNull()
     expect(key('KeyA', { altKey: true })).toBeNull()
     expect(key('KeyA', { shiftKey: true, key: 'A' })).toBeNull()
@@ -78,7 +81,7 @@ describe('MuseScore keymap', () => {
 
   it('documents every command in the shortcut list', () => {
     const text = SHORTCUTS.map((s) => s.action).join(' ')
-    for (const word of ['note-input', 'Undo', 'Redo', 'Rest', 'dot', 'octave', 'Search', 'Play']) {
+    for (const word of ['triplet', 'Undo', 'Redo', 'Rest', 'dot', 'octave', 'Search', 'Play']) {
       expect(text.toLowerCase()).toContain(word.toLowerCase())
     }
   })

@@ -186,10 +186,14 @@ fn bach_opening_found() {
     let q = query_from(line, 0, 8, 0);
     let out = run(&q, Mode::Exact, SearchOptions::default());
     assert_eq!(out.hits[0].song, bach.idx);
+    // The opening arpeggio repeats, so the measure-1 match may be the best hit or one of its repeats.
+    let h = &out.hits[0];
+    assert!(h.pitch > 0.99);
     assert!(
-        out.hits
-            .iter()
-            .any(|h| cat().lines[h.line as usize].notes[h.start].measure == 1 && h.pitch > 0.99)
+        std::iter::once((h.line, h.start))
+            .chain(h.repeats.iter().map(|r| (r.line, r.start)))
+            .any(|(l, s)| cat().lines[l as usize].notes[s].measure == 1),
+        "{h:?}"
     );
     // Right-hand-only opening (top line) also works.
     let q = query_from(top_line(bach), 0, 8, 3);

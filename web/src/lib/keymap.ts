@@ -5,7 +5,6 @@ import type { AccidentalKind } from './pitch'
 const DURATION_DIGITS: DurationName[] = ['sixtyFourth', 'thirtySecond', 'sixteenth', 'eighth', 'quarter', 'half', 'whole']
 
 export type KeyCommand =
-  | { type: 'toggleInput' }
   | { type: 'escape' }
   /** 0..6 = C..B */
   | { type: 'letter'; letter: number }
@@ -15,8 +14,12 @@ export type KeyCommand =
   | { type: 'rest' }
   | { type: 'transpose'; semitones: number }
   | { type: 'accidental'; kind: AccidentalKind }
-  | { type: 'left' }
-  | { type: 'right' }
+  /** extend: Shift held, grow the range selection */
+  | { type: 'left'; extend: boolean }
+  | { type: 'right'; extend: boolean }
+  | { type: 'home'; extend: boolean }
+  | { type: 'end'; extend: boolean }
+  | { type: 'selectAll' }
   | { type: 'backspace' }
   | { type: 'delete' }
   | { type: 'undo' }
@@ -56,6 +59,9 @@ export function mapKey(e: KeyInput): KeyCommand | null {
   if (mod) {
     if (e.ctrlKey && digitOf(e.code) === 3 && !e.shiftKey) return e.repeat ? null : { type: 'triplet' }
     const k = e.key.toLowerCase()
+    if ((e.code === 'KeyA' || k === 'a') && !e.shiftKey) return { type: 'selectAll' }
+    if (e.code === 'Home') return { type: 'home', extend: !!e.shiftKey }
+    if (e.code === 'End') return { type: 'end', extend: !!e.shiftKey }
     if (e.code === 'KeyZ' || k === 'z') return e.shiftKey ? { type: 'redo' } : { type: 'undo' }
     if ((e.code === 'KeyY' || k === 'y') && !e.shiftKey) return { type: 'redo' }
     if (e.code === 'ArrowUp') return { type: 'transpose', semitones: 12 }
@@ -69,9 +75,13 @@ export function mapKey(e: KeyInput): KeyCommand | null {
     case 'ArrowDown':
       return { type: 'transpose', semitones: -1 }
     case 'ArrowLeft':
-      return { type: 'left' }
+      return { type: 'left', extend: !!e.shiftKey }
     case 'ArrowRight':
-      return { type: 'right' }
+      return { type: 'right', extend: !!e.shiftKey }
+    case 'Home':
+      return { type: 'home', extend: !!e.shiftKey }
+    case 'End':
+      return { type: 'end', extend: !!e.shiftKey }
     case 'Backspace':
       return { type: 'backspace' }
     case 'Delete':
@@ -106,7 +116,7 @@ export function mapKey(e: KeyInput): KeyCommand | null {
   }
 
   const ch = charOf(e)
-  if (ch === 'n') return e.repeat ? null : { type: 'toggleInput' }
+  if (ch === 't') return e.repeat ? null : { type: 'triplet' }
   if (ch in LETTER_INDEX) return e.repeat ? null : { type: 'letter', letter: LETTER_INDEX[ch] }
   return null
 }
@@ -128,19 +138,20 @@ export function isTypingTarget(el: EventTarget | null): boolean {
 
 /** Shortcut reference shown in the UI. */
 export const SHORTCUTS: { keys: string[][]; action: string }[] = [
-  { keys: [['N']], action: 'Toggle note-input mode' },
-  { keys: [['Esc']], action: 'Leave note-input mode / deselect' },
-  { keys: [['A'], ['B'], ['C'], ['D'], ['E'], ['F'], ['G']], action: 'Enter that note (closest octave, key signature applied); replaces a selected note’s pitch' },
-  { keys: [['1'], ['7']], action: '64th, 32nd, 16th, 8th, quarter, half, whole' },
-  { keys: [['.']], action: 'Toggle dot' },
-  { keys: [['Ctrl', '3']], action: 'Enter three triplet notes; group must fit before the bar line; deleting a member turns it into a rest' },
-  { keys: [['0']], action: 'Rest (replaces a selected note)' },
-  { keys: [['↑'], ['↓']], action: 'Selected / last note up / down a semitone' },
+  { keys: [['A'], ['B'], ['C'], ['D'], ['E'], ['F'], ['G']], action: 'Add that note after the selected one (closest octave, key signature applied)' },
+  { keys: [['1'], ['7']], action: 'Selected note becomes 64th, 32nd, 16th, 8th, quarter, half, whole; new notes copy it' },
+  { keys: [['.']], action: 'Toggle dot on the selected note' },
+  { keys: [['T']], action: 'Turn the selected note into a triplet lasting as long (quarter → 3 triplet eighths, half → 3 triplet quarters); type the other two notes next' },
+  { keys: [['0']], action: 'Add a rest after the selected note' },
+  { keys: [['↑'], ['↓']], action: 'Selected notes up / down a semitone' },
   { keys: [['Ctrl', '↑'], ['Ctrl', '↓']], action: 'Up / down an octave' },
   { keys: [['+'], ['-'], ['=']], action: 'Sharp / flat / natural' },
-  { keys: [['←'], ['→']], action: 'Move caret / selection' },
-  { keys: [['Backspace']], action: 'Delete selected note, or the note before the caret' },
-  { keys: [['Del']], action: 'Delete selected note, or the note after the caret' },
+  { keys: [['←'], ['→']], action: 'Select previous / next note' },
+  { keys: [['Shift', '←'], ['Shift', '→']], action: 'Extend the selection (also Shift+click, Shift+Home / End)' },
+  { keys: [['Ctrl', 'A']], action: 'Select all' },
+  { keys: [['Esc']], action: 'Back to a single selected note' },
+  { keys: [['Backspace']], action: 'Delete the selection, select the previous note' },
+  { keys: [['Del']], action: 'Delete the selection, select the next note. In a triplet a note becomes a rest; deleting a rest (or selecting across a triplet) removes the whole triplet' },
   { keys: [['Ctrl', 'Z']], action: 'Undo' },
   { keys: [['Ctrl', 'Y'], ['Ctrl', 'Shift', 'Z']], action: 'Redo' },
   { keys: [['Space']], action: 'Play / stop' },

@@ -485,6 +485,12 @@ input[type='number'] {
   border-color: #1a6cff;
   color: #0b4fd6;
 }
+.nit-tuplet {
+  font-style: italic;
+  font-weight: 600;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 16px;
+}
 .nit-acc {
   display: block;
   width: 18px;
@@ -563,6 +569,12 @@ input[type='number'] {
 }
 .staff-editor.input-mode .staff-hit:hover {
   fill: rgba(26, 108, 255, 0.07);
+}
+.staff-range {
+  fill: rgba(26, 108, 255, 0.08);
+  stroke: #1a6cff;
+  stroke-width: 1;
+  pointer-events: none;
 }
 .staff-caret {
   fill: #1a6cff;
@@ -1052,4 +1064,9 @@ input[type='number'] {
   color: var(--bad);
   margin: 0;
   font-size: var(--text-sm);
+}
+.repeat-count {
+  color: #0b4fd6;
+  font-weight: 500;
+  cursor: help;
 }
