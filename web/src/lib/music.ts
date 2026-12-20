@@ -13,11 +13,6 @@ export const DURATIONS = {
 
 export type DurationName = keyof typeof DURATIONS
 
-export const TRIPLET_VALUES: DurationName[] = ['half', 'quarter', 'eighth', 'sixteenth']
-
-/** Longest first. */
-export const DURATION_ORDER: DurationName[] = ['whole', 'half', 'quarter', 'eighth', 'sixteenth', 'thirtySecond', 'sixtyFourth']
-
 export const DURATION_LABEL: Record<DurationName, string> = {
   whole: 'Whole',
   half: 'Half',
@@ -26,17 +21,6 @@ export const DURATION_LABEL: Record<DurationName, string> = {
   sixteenth: 'Sixteenth',
   thirtySecond: '32nd',
   sixtyFourth: '64th',
-}
-
-/** Short text used in compact labels. */
-export const DURATION_SHORT: Record<DurationName, string> = {
-  whole: '1',
-  half: '1/2',
-  quarter: '1/4',
-  eighth: '1/8',
-  sixteenth: '1/16',
-  thirtySecond: '1/32',
-  sixtyFourth: '1/64',
 }
 
 /** MuseScore's number-key shortcut for each note value (1 = 64th … 7 = whole). */
@@ -73,7 +57,7 @@ export function pitchClass(midi: number): number {
   return ((midi % 12) + 12) % 12
 }
 
-export function octaveOf(midi: number): number {
+function octaveOf(midi: number): number {
   return Math.floor(midi / 12) - 1
 }
 
@@ -85,10 +69,6 @@ export function midiToName(midi: number, ascii = false): string {
 
 export function isBlackKey(midi: number): boolean {
   return [1, 3, 6, 8, 10].includes(pitchClass(midi))
-}
-
-export function midiToFrequency(midi: number): number {
-  return 440 * Math.pow(2, (midi - 69) / 12)
 }
 
 /** Keyboard range shown on screen: C3..C6 */

@@ -23,18 +23,9 @@ MusicXML generation, OSMD helpers), `src/hooks` (Tone.js playback, in-view), `sr
 | `VITE_API_BASE` | `http://localhost:8080` | API server URL, no trailing slash |
 | `VITE_MOCK` | unset | `1` = fixture data instead of the server; ignored by `npm run build` |
 
-## Deploying (Vercel or Cloudflare Pages)
+## Deploying
 
-The build is a static site in `dist/`, served from the site root; the API is hosted separately.
-
-- **Vercel:** `vercel.json` sets the build and the same headers as `_headers`. Import the repo with Root Directory
-  `web`, or run `npx vercel --prod` from this folder. Step-by-step: [`docs/DEPLOY.md`](../docs/DEPLOY.md#4-web-app-on-vercel-recommended).
-- **Cloudflare Pages:** the settings below.
-
-- Root directory `web`, build command `npm run build`, output directory `dist`.
-- Set `VITE_API_BASE` (e.g. `https://api.example.com`) in the Pages project's variables for Production and Preview,
-  or locally in `.env.production.local` (see `.env.production.example`). The build warns if it's unset.
-- The API must allow the site's origin via CORS.
-- `public/_headers` is copied to `dist/`: long-lived immutable caching for hashed `/assets/*`, `no-cache` for
-  `index.html`, and basic security headers. The app has no client-side routes, so no SPA redirect is needed.
-
+The build is a static site in `dist/`; the API is hosted separately. `vercel.json` sets the build, caching and
+security headers. Import the repo on Vercel with Root Directory `web` and set `VITE_API_BASE` to the API URL, or run
+`npx vercel --prod` from this folder. The API must allow the site's origin via CORS. Step by step:
+[`docs/DEPLOY.md`](../docs/DEPLOY.md#4-web-app-on-vercel).

@@ -4,6 +4,7 @@
 //! Storage / Firebase Storage backend can implement [`SnapshotStore`] without
 //! changing catalog code.
 
+use crate::Catalog;
 use crate::catalog::Facets;
 use crate::config::{
     ABS_GRAM, IVAL_CLAMP, IVAL_GRAM, MAX_GRAM_POSTINGS, MAX_THEMES, MIN_ACTIVE_GRAMS, MIN_IOI,
@@ -13,7 +14,6 @@ use crate::config::{
 use crate::index::NgramIndex;
 use crate::ingest::{self, LoadStats};
 use crate::model::{Format, KeyMode, KeySig, Line, LineKind, Note, Song, SongMeta, Theme, TimeSig};
-use crate::Catalog;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -247,11 +247,7 @@ fn index_to_data(idx: &NgramIndex) -> NgramIndexData {
     let mut offset_entries: Vec<_> = idx.offsets.iter().map(|(&k, &v)| (k, v)).collect();
     offset_entries.sort_unstable_by_key(|(k, _)| *k);
     NgramIndexData {
-        postings: idx
-            .postings
-            .iter()
-            .map(|p| (p.line, p.pos))
-            .collect(),
+        postings: idx.postings.iter().map(|p| (p.line, p.pos)).collect(),
         offset_entries,
         gram: idx.gram,
     }
@@ -334,9 +330,7 @@ fn catalog_to_payload(cat: &Catalog, corpus_dir: &Path) -> anyhow::Result<Snapsh
         .iter()
         .map(|s| {
             let rel_path = ingest::rel_path_display(
-                s.path
-                    .strip_prefix(corpus_dir)
-                    .unwrap_or(s.path.as_path()),
+                s.path.strip_prefix(corpus_dir).unwrap_or(s.path.as_path()),
             );
             SongData {
                 idx: s.idx,
@@ -493,8 +487,7 @@ fn decode_payload(bytes: &[u8]) -> Result<SnapshotPayload, SnapshotError> {
     if ver != FORMAT_VERSION {
         return Err(SnapshotError::UnsupportedVersion(ver));
     }
-    postcard::from_bytes(&bytes[8..])
-        .map_err(|e| SnapshotError::Decode(format!("decode: {e}")))
+    postcard::from_bytes(&bytes[8..]).map_err(|e| SnapshotError::Decode(format!("decode: {e}")))
 }
 
 fn validate_header(header: &SnapshotHeader, corpus_dir: &Path) -> Result<(), SnapshotError> {
@@ -576,7 +569,10 @@ pub fn write_snapshot_with_store<S: SnapshotStore>(
 
 impl Catalog {
     /// Load from snapshot if valid, otherwise build from corpus and optionally save.
-    pub fn load_or_build(dir: &Path, opts: &CatalogLoadOptions) -> anyhow::Result<(Self, CatalogLoadSource)> {
+    pub fn load_or_build(
+        dir: &Path,
+        opts: &CatalogLoadOptions,
+    ) -> anyhow::Result<(Self, CatalogLoadSource)> {
         let (cat, src, _) = Self::load_or_build_with_stats(dir, opts)?;
         Ok((cat, src))
     }

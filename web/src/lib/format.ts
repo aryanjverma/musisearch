@@ -70,7 +70,7 @@ export function percent(x: number): string {
   return `${Math.round(Math.max(0, Math.min(1, x)) * 100)}%`
 }
 
-export function songKeyName(song: SongSummary): string | null {
+function songKeyName(song: SongSummary): string | null {
   return song.keyName ?? (song.key ? keySigName(song.key) : null)
 }
 

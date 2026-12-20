@@ -3,7 +3,7 @@ import type { IOSMDOptions, OpenSheetMusicDisplay } from 'opensheetmusicdisplay'
 
 let osmdModule: Promise<typeof import('opensheetmusicdisplay')> | null = null
 
-export function loadOsmdModule() {
+function loadOsmdModule() {
   if (!osmdModule) osmdModule = import('opensheetmusicdisplay')
   return osmdModule
 }

@@ -35,7 +35,7 @@ const EMPTY_MEASURE_W = 90
 /** Ledger lines reachable with the mouse, above and below the staff. */
 const LEDGER_REACH = 6
 
-export const SELECT_COLOR = '#1a6cff'
+const SELECT_COLOR = '#1a6cff'
 const PLAY_COLOR = '#e8590c'
 
 const VEX_DURATION: Record<DurationName, string> = {

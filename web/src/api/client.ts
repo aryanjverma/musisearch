@@ -5,8 +5,6 @@ import type {
   LineNotesResponse,
   SearchRequest,
   SearchResponse,
-  SongDetail,
-  SongsResponse,
   SongSummary,
 } from './types'
 
@@ -74,16 +72,6 @@ export async function getHealth(): Promise<HealthResponse> {
   return request('/api/health')
 }
 
-export async function listSongs(params: { q?: string; genre?: string } = {}): Promise<SongsResponse> {
-  if (mock) return (await mock).mockListSongs(params)
-  return request(`/api/songs${qs(params)}`)
-}
-
-export async function getSong(id: string): Promise<SongDetail> {
-  if (mock) return (await mock).mockGetSong(id)
-  return request(`/api/songs/${encodeURIComponent(id)}`)
-}
-
 export async function getFacets(): Promise<FacetsResponse> {
   if (mock) return (await mock).mockFacets()
   return request('/api/facets')
@@ -109,7 +97,7 @@ export async function search(req: SearchRequest, signal?: AbortSignal): Promise<
 }
 
 /** Absolute URL of a song's raw file (SongSummary.fileUrl is a server-relative path). */
-export function fileUrl(song: Pick<SongSummary, 'fileUrl'>): string {
+function fileUrl(song: Pick<SongSummary, 'fileUrl'>): string {
   if (/^https?:\/\//.test(song.fileUrl)) return song.fileUrl
   return API_BASE + song.fileUrl
 }

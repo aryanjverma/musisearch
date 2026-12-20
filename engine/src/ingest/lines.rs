@@ -99,13 +99,7 @@ fn name_words(p: &PartInfo) -> Vec<String> {
     [p.name.as_deref(), p.instrument.as_deref()]
         .into_iter()
         .flatten()
-        .flat_map(|s| {
-            s.to_lowercase()
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
+        .flat_map(super::words)
         .collect()
 }
 

@@ -6,10 +6,10 @@
 /** Letter names, indexed 0..6 from C. */
 export const LETTERS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'] as const
 /** Pitch class of each natural letter. */
-export const NATURAL_PC = [0, 2, 4, 5, 7, 9, 11] as const
+const NATURAL_PC = [0, 2, 4, 5, 7, 9, 11] as const
 
-export const MIDI_MIN = 21 // A0
-export const MIDI_MAX = 108 // C8
+const MIDI_MIN = 21 // A0
+const MIDI_MAX = 108 // C8
 
 /** Order in which sharps / flats appear in key signatures, as letter indexes. */
 const SHARP_ORDER = [3, 0, 4, 1, 5, 2, 6] // F C G D A E B

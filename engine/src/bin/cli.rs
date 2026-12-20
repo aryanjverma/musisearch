@@ -1,22 +1,88 @@
-//! musisearch command-line tool.
-//!
-//! musisearch [--corpus DIR] index
-//! musisearch [--corpus DIR] songs
-//! musisearch [--corpus DIR] themes <song-id>
-//! musisearch [--corpus DIR] search [--mode any|exact] --notes "60:1,62:0.5,r:1,64:1" [--genre x] [--limit n] [--json]
-//! musisearch [--corpus DIR] bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute]
-//!     [--source any|melody|top] [--min-distinct N] [--instrument I]
-//!   top1/top10 = the source song ranked 1st / in the top 10; top1~/top10~ also accept a hit
-//!   whose matched passage is the identical melody in another score (duplicates, arrangements).
-//! musisearch import-pdmx --csv <PDMX.csv> --mxl-root <DIR> --out <DIR> [--limit N] [--allow-keyboard] [--all-instruments] [--no-content-dedup]
+//! musisearch command-line tool: index stats, ad-hoc search, benchmarks and PDMX import.
+//! Run without arguments for usage.
 
 use musisearch_engine::api::types;
+use musisearch_engine::ingest::LoadStats;
 use musisearch_engine::ingest::pdmx::{PdmxImportOptions, import_pdmx};
 use musisearch_engine::search::{Filters, QueryNote};
 use musisearch_engine::{Catalog, CatalogLoadOptions, Mode, SearchOptions, SearchRequest, search};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
-const USAGE: &str = "usage: musisearch [--corpus DIR] [--index-file FILE] <index | build-index --out FILE | songs | themes <id> | search [--mode any|exact] --notes \"60:1,62:0.5,r:1,64:1\" [--genre g] [--instrument i] [--limit n] [--json] | bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute] [--source any|melody|top] [--min-distinct N] [--instrument I] | import-pdmx --csv FILE --mxl-root DIR --out DIR [--limit N] [--allow-keyboard] [--all-instruments] [--no-content-dedup]>";
+const USAGE: &str = "\
+usage: musisearch [--corpus DIR] [--index-file FILE] <command> [options]
+
+commands:
+  index                     load the corpus and print index statistics
+  build-index --out FILE    build the index and write a snapshot
+  songs                     list songs and their melody lines
+  themes <song-id>          print a song's detected themes as JSON
+  search --notes \"60:1,62:0.5,r:1,64:1\" [--mode any|exact] [--genre G]... [--instrument I]...
+         [--limit N] [--json]
+  bench [--queries N] [--len L] [--errors K] [--seed S] [--suite] [--no-brute] [--no-par]
+        [--source any|melody|top] [--min-distinct N] [--instrument I]
+      top1/top10 = the source song ranked 1st / in the top 10; top1~/top10~ also accept a hit
+      whose matched passage is the identical melody in another score (duplicates, arrangements)
+  import-pdmx --csv PDMX.csv --mxl-root DIR --out DIR [--limit N] [--allow-keyboard]
+              [--all-instruments] [--no-content-dedup]
+
+--corpus defaults to $MUSISEARCH_CORPUS, else ../corpus.";
+
+/// Command-line options: `--name value` pairs and `--name` switches, taken out as they are
+/// read so that leftovers can be reported as unknown.
+struct Args(Vec<String>);
+
+impl Args {
+    fn value(&mut self, name: &str) -> anyhow::Result<Option<String>> {
+        let Some(i) = self.0.iter().position(|a| a == name) else {
+            return Ok(None);
+        };
+        anyhow::ensure!(i + 1 < self.0.len(), "{name} needs a value");
+        let v = self.0.remove(i + 1);
+        self.0.remove(i);
+        Ok(Some(v))
+    }
+
+    fn values(&mut self, name: &str) -> anyhow::Result<Vec<String>> {
+        let mut out = vec![];
+        while let Some(v) = self.value(name)? {
+            out.push(v);
+        }
+        Ok(out)
+    }
+
+    fn optional<T: FromStr>(&mut self, name: &str) -> anyhow::Result<Option<T>> {
+        self.value(name)?
+            .map(|v| {
+                v.parse()
+                    .map_err(|_| anyhow::anyhow!("bad value for {name}: '{v}'"))
+            })
+            .transpose()
+    }
+
+    fn parsed<T: FromStr>(&mut self, name: &str, default: T) -> anyhow::Result<T> {
+        Ok(self.optional(name)?.unwrap_or(default))
+    }
+
+    fn required(&mut self, name: &str) -> anyhow::Result<String> {
+        self.value(name)?
+            .ok_or_else(|| anyhow::anyhow!("{name} is required\n\n{USAGE}"))
+    }
+
+    fn flag(&mut self, name: &str) -> bool {
+        let before = self.0.len();
+        self.0.retain(|a| a != name);
+        self.0.len() != before
+    }
+
+    /// Error on anything not consumed.
+    fn finish(self) -> anyhow::Result<()> {
+        match self.0.first() {
+            Some(a) => anyhow::bail!("unknown argument '{a}'\n\n{USAGE}"),
+            None => Ok(()),
+        }
+    }
+}
 
 /// Tiny deterministic PRNG (xorshift64*), so benchmarks are reproducible without extra deps.
 struct Rng(u64);
@@ -343,65 +409,45 @@ fn run_bench_case(
     Ok(())
 }
 
-fn bench(
-    cat: &Catalog,
-    load_stats: &musisearch_engine::ingest::LoadStats,
-    args: &[String],
-) -> anyhow::Result<()> {
-    let get = |k: &str, d: usize| -> usize {
-        args.iter()
-            .position(|a| a == k)
-            .and_then(|i| args.get(i + 1))
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(d)
-    };
-    let (nq, len, errors, seed) = (
-        get("--queries", 200),
-        get("--len", 8),
-        get("--errors", 0),
-        get("--seed", 42),
-    );
-    let no_brute = args.iter().any(|a| a == "--no-brute");
-    let source = match args.iter().position(|a| a == "--source") {
-        Some(i) => QuerySource::parse(args.get(i + 1).map(String::as_str).unwrap_or(""))?,
+fn bench(cat: &Catalog, load_stats: &LoadStats, mut args: Args) -> anyhow::Result<()> {
+    let nq = args.parsed("--queries", 200)?;
+    let len = args.parsed("--len", 8)?;
+    let errors = args.parsed("--errors", 0)?;
+    let seed = args.parsed("--seed", 42)?;
+    let min_distinct = args.parsed("--min-distinct", 1)?;
+    let source = match args.value("--source")? {
+        Some(s) => QuerySource::parse(&s)?,
         None => QuerySource::Any,
     };
-    let min_distinct = get("--min-distinct", 1);
-    let suite = args.iter().any(|a| a == "--suite");
-    let no_par = args.iter().any(|a| a == "--no-par");
-    let instrument = args
-        .iter()
-        .position(|a| a == "--instrument")
-        .and_then(|i| args.get(i + 1))
-        .map(|s| s.to_lowercase());
+    let instrument = args.value("--instrument")?.map(|s| s.to_lowercase());
     let instrument = instrument.as_deref();
+    let no_brute = args.flag("--no-brute");
+    let suite = args.flag("--suite");
+    let parallel = !args.flag("--no-par");
+    args.finish()?;
+
     print_index_stats(cat, load_stats);
     let empty_songs = cat.songs.iter().filter(|s| s.lines.is_empty()).count();
     if empty_songs > 0 {
         println!("songs with 0 lines: {empty_songs}");
     }
-    if suite {
-        for l in [6, 8, 12] {
-            for e in [0, 1] {
-                let spec = SampleSpec {
-                    len: l,
-                    errors: e,
-                    source,
-                    min_distinct,
-                };
-                run_bench_case(cat, nq, spec, seed, no_brute, !no_par, instrument)?;
-            }
-        }
+    let cases: Vec<(usize, usize)> = if suite {
+        [6, 8, 12]
+            .into_iter()
+            .flat_map(|l| [(l, 0), (l, 1)])
+            .collect()
     } else {
         anyhow::ensure!(len >= 4, "--len must be >= 4");
-        anyhow::ensure!(errors == 0 || len >= 3, "--errors needs --len >= 3");
+        vec![(len, errors)]
+    };
+    for (len, errors) in cases {
         let spec = SampleSpec {
             len,
             errors,
             source,
             min_distinct,
         };
-        run_bench_case(cat, nq, spec, seed, no_brute, !no_par, instrument)?;
+        run_bench_case(cat, nq, spec, seed, no_brute, parallel, instrument)?;
     }
     Ok(())
 }
@@ -427,16 +473,9 @@ fn parse_notes(s: &str) -> anyhow::Result<Vec<QueryNote>> {
         .collect()
 }
 
-fn run_build_index(corpus: &std::path::Path, args: &[String]) -> anyhow::Result<()> {
-    let mut out: Option<PathBuf> = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--out" => out = it.next().map(PathBuf::from),
-            other => anyhow::bail!("unknown argument '{other}'\n{USAGE}"),
-        }
-    }
-    let out = out.ok_or_else(|| anyhow::anyhow!("build-index needs --out FILE"))?;
+fn run_build_index(corpus: &Path, mut args: Args) -> anyhow::Result<()> {
+    let out = PathBuf::from(args.required("--out")?);
+    args.finish()?;
     let (cat, stats) = Catalog::build_and_save(corpus, &out)?;
     print_index_stats(&cat, &stats);
     let size = std::fs::metadata(&out)?.len();
@@ -444,43 +483,18 @@ fn run_build_index(corpus: &std::path::Path, args: &[String]) -> anyhow::Result<
     Ok(())
 }
 
-fn run_import_pdmx(args: &[String]) -> anyhow::Result<()> {
-    let mut csv: Option<PathBuf> = None;
-    let mut mxl_root: Option<PathBuf> = None;
-    let mut out: Option<PathBuf> = None;
-    let mut limit: Option<usize> = None;
-    let mut allow_keyboard = false;
-    let mut all_instruments = false;
-    let mut content_dedup = true;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--csv" => csv = it.next().map(PathBuf::from),
-            "--mxl-root" => mxl_root = it.next().map(PathBuf::from),
-            "--out" => out = it.next().map(PathBuf::from),
-            "--limit" => {
-                limit = Some(
-                    it.next()
-                        .ok_or_else(|| anyhow::anyhow!("--limit needs a number"))?
-                        .parse()?,
-                );
-            }
-            "--allow-keyboard" => allow_keyboard = true,
-            "--all-instruments" => all_instruments = true,
-            "--no-content-dedup" => content_dedup = false,
-            other => anyhow::bail!("unknown argument '{other}'\n{USAGE}"),
-        }
-    }
-    let stats = import_pdmx(&PdmxImportOptions {
-        csv: csv.ok_or_else(|| anyhow::anyhow!("--csv is required"))?,
-        mxl_root: mxl_root.ok_or_else(|| anyhow::anyhow!("--mxl-root is required"))?,
-        out: out.ok_or_else(|| anyhow::anyhow!("--out is required"))?,
-        limit,
-        allow_keyboard,
-        all_instruments,
-        content_dedup,
-    })?;
-    stats.print_summary();
+fn run_import_pdmx(mut args: Args) -> anyhow::Result<()> {
+    let opts = PdmxImportOptions {
+        csv: args.required("--csv")?.into(),
+        mxl_root: args.required("--mxl-root")?.into(),
+        out: args.required("--out")?.into(),
+        limit: args.optional("--limit")?,
+        allow_keyboard: args.flag("--allow-keyboard"),
+        all_instruments: args.flag("--all-instruments"),
+        content_dedup: !args.flag("--no-content-dedup"),
+    };
+    args.finish()?;
+    import_pdmx(&opts)?.print_summary();
     Ok(())
 }
 
@@ -513,7 +527,7 @@ fn memory_mb() -> Option<(f64, f64)> {
     }
 }
 
-fn print_index_stats(cat: &Catalog, stats: &musisearch_engine::ingest::LoadStats) {
+fn print_index_stats(cat: &Catalog, stats: &LoadStats) {
     let ival_postings = cat.interval_idx.posting_count();
     let abs_postings = cat.abs_idx.posting_count();
     let ival_max = cat.interval_idx.max_posting_len();
@@ -553,6 +567,106 @@ fn print_index_stats(cat: &Catalog, stats: &musisearch_engine::ingest::LoadStats
     }
 }
 
+fn print_songs(cat: &Catalog) {
+    for s in &cat.songs {
+        let sum = types::song_summary(s);
+        println!(
+            "{:<32} {:<45} {:<22} key={:<18} time={:<5} tempo={:<6} measures={:<4} lines={:<3} themes={}",
+            s.id,
+            sum.title,
+            sum.composer.unwrap_or_default(),
+            sum.key_name.unwrap_or_else(|| "-".into()),
+            sum.time_signature
+                .map(|t| format!("{}/{}", t.beats, t.beat_type))
+                .unwrap_or_else(|| "-".into()),
+            sum.tempo_bpm
+                .map(|t| t.to_string())
+                .unwrap_or_else(|| "-".into()),
+            sum.measure_count,
+            sum.line_count,
+            sum.theme_count
+        );
+        for l in cat.song_lines(s) {
+            let head: Vec<String> = l
+                .notes
+                .iter()
+                .take(12)
+                .map(|n| n.pitch.to_string())
+                .collect();
+            println!(
+                "    line {:<4} {:<8} part={:<18} staff={:<4} voice={:<4} track={:<4} top={:<5} notes={:<5} [{}]",
+                l.id,
+                format!("{:?}", l.kind),
+                l.part.clone().unwrap_or_default(),
+                l.staff.map(|x| x.to_string()).unwrap_or_default(),
+                l.voice.clone().unwrap_or_default(),
+                l.track.map(|x| x.to_string()).unwrap_or_default(),
+                l.is_top,
+                l.notes.len(),
+                head.join(" ")
+            );
+        }
+    }
+}
+
+fn run_search(cat: &Catalog, mut args: Args) -> anyhow::Result<()> {
+    let notes = parse_notes(&args.required("--notes")?)?;
+    let mode = match args.value("--mode")?.as_deref() {
+        None | Some("any") => Mode::Any,
+        Some("exact") => Mode::Exact,
+        Some(other) => anyhow::bail!("bad --mode '{other}' (any|exact)"),
+    };
+    let req = SearchRequest {
+        notes,
+        mode,
+        filters: Some(Filters {
+            genres: Some(args.values("--genre")?),
+            instruments: Some(args.values("--instrument")?),
+            ..Default::default()
+        }),
+        limit: Some(args.parsed("--limit", 10)?),
+        max_per_song: None,
+    };
+    let json = args.flag("--json");
+    args.finish()?;
+
+    let out = search(cat, &req, &SearchOptions::default()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let resp = types::search_response(cat, &out);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&resp)?);
+        return Ok(());
+    }
+    println!(
+        "{} results in {:.2} ms ({} candidates)",
+        resp.results.len(),
+        resp.took_ms,
+        resp.candidates_considered
+    );
+    for r in &resp.results {
+        println!(
+            "#{:<2} {:.3} {:<40} line {:<3} {:<7} m.{}:{} - m.{}:{}  t={:+}  pitch={:.2} rhythm={:.2} theme={:.2} top={}{}",
+            r.rank,
+            r.score,
+            r.song.title,
+            r.line.line_id,
+            format!("{:?}", r.line.kind).to_lowercase(),
+            r.span.start_measure_label,
+            r.span.start_beat,
+            r.span.end_measure_label,
+            r.span.end_beat,
+            r.transposition,
+            r.score_breakdown.pitch,
+            r.score_breakdown.rhythm,
+            r.score_breakdown.theme,
+            r.score_breakdown.top_line,
+            r.theme_id
+                .map(|t| format!(" theme={t}"))
+                .unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -560,179 +674,61 @@ fn main() -> anyhow::Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut corpus = std::env::var_os("MUSISEARCH_CORPUS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("../corpus"));
-    let mut index_file: Option<PathBuf> = None;
-    if let Some(i) = args.iter().position(|a| a == "--corpus") {
-        anyhow::ensure!(i + 1 < args.len(), "--corpus needs a value");
-        corpus = PathBuf::from(args.remove(i + 1));
-        args.remove(i);
-    }
-    if let Some(i) = args.iter().position(|a| a == "--index-file") {
-        anyhow::ensure!(i + 1 < args.len(), "--index-file needs a value");
-        index_file = Some(PathBuf::from(args.remove(i + 1)));
-        args.remove(i);
-    }
-    let Some(cmd) = args.first().cloned() else {
+    let mut args = Args(std::env::args().skip(1).collect());
+    let corpus = match args.value("--corpus")? {
+        Some(c) => PathBuf::from(c),
+        None => std::env::var_os("MUSISEARCH_CORPUS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("../corpus")),
+    };
+    let index_file = args.value("--index-file")?.map(PathBuf::from);
+    if args.0.is_empty() {
         println!("{USAGE}");
         return Ok(());
-    };
-    if cmd == "import-pdmx" {
-        return run_import_pdmx(&args[1..]);
     }
-    if cmd == "build-index" {
-        return run_build_index(&corpus, &args[1..]);
+    let cmd = args.0.remove(0);
+    match cmd.as_str() {
+        "import-pdmx" => return run_import_pdmx(args),
+        "build-index" => return run_build_index(&corpus, args),
+        "index" | "songs" | "themes" | "search" | "bench" => {}
+        _ => anyhow::bail!("unknown command '{cmd}'\n\n{USAGE}"),
     }
-    let (cat, load_stats) = if index_file.is_some() {
-        let (cat, _, stats) = Catalog::load_or_build_with_stats(
-            &corpus,
-            &CatalogLoadOptions {
-                index_file,
+
+    let (cat, load_stats) = match index_file {
+        Some(index_file) => {
+            let opts = CatalogLoadOptions {
+                index_file: Some(index_file),
                 rebuild: false,
-            },
-        )?;
-        (cat, stats)
-    } else {
-        Catalog::build_with_stats(&corpus)?
+            };
+            let (cat, _, stats) = Catalog::load_or_build_with_stats(&corpus, &opts)?;
+            (cat, stats)
+        }
+        None => Catalog::build_with_stats(&corpus)?,
     };
     match cmd.as_str() {
         "index" => {
+            args.finish()?;
             print_index_stats(&cat, &load_stats);
         }
         "songs" => {
-            for s in &cat.songs {
-                let sum = types::song_summary(s);
-                println!(
-                    "{:<32} {:<45} {:<22} key={:<18} time={:<5} tempo={:<6} measures={:<4} lines={:<3} themes={}",
-                    s.id,
-                    sum.title,
-                    sum.composer.unwrap_or_default(),
-                    sum.key_name.unwrap_or_else(|| "-".into()),
-                    sum.time_signature
-                        .map(|t| format!("{}/{}", t.beats, t.beat_type))
-                        .unwrap_or_else(|| "-".into()),
-                    sum.tempo_bpm
-                        .map(|t| t.to_string())
-                        .unwrap_or_else(|| "-".into()),
-                    sum.measure_count,
-                    sum.line_count,
-                    sum.theme_count
-                );
-                for l in cat.song_lines(s) {
-                    let head: Vec<String> = l
-                        .notes
-                        .iter()
-                        .take(12)
-                        .map(|n| n.pitch.to_string())
-                        .collect();
-                    println!(
-                        "    line {:<4} {:<8} part={:<18} staff={:<4} voice={:<4} track={:<4} top={:<5} notes={:<5} [{}]",
-                        l.id,
-                        format!("{:?}", l.kind),
-                        l.part.clone().unwrap_or_default(),
-                        l.staff.map(|x| x.to_string()).unwrap_or_default(),
-                        l.voice.clone().unwrap_or_default(),
-                        l.track.map(|x| x.to_string()).unwrap_or_default(),
-                        l.is_top,
-                        l.notes.len(),
-                        head.join(" ")
-                    );
-                }
-            }
+            args.finish()?;
+            print_songs(&cat);
         }
         "themes" => {
-            let id = args
-                .get(1)
-                .ok_or_else(|| anyhow::anyhow!("themes needs a song id"))?;
+            anyhow::ensure!(!args.0.is_empty(), "themes needs a song id");
+            let id = args.0.remove(0);
+            args.finish()?;
             let s = cat
-                .song(id)
+                .song(&id)
                 .ok_or_else(|| anyhow::anyhow!("no song '{id}'"))?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&types::song_detail(&cat, s).themes)?
             );
         }
-        "search" => {
-            let mut mode = Mode::Any;
-            let mut notes = None;
-            let mut genres = vec![];
-            let mut instruments = vec![];
-            let mut limit = 10;
-            let mut json = false;
-            let mut it = args.iter().skip(1);
-            while let Some(a) = it.next() {
-                match a.as_str() {
-                    "--mode" => {
-                        mode = match it.next().map(String::as_str) {
-                            Some("exact") => Mode::Exact,
-                            Some("any") => Mode::Any,
-                            other => anyhow::bail!("bad --mode {other:?}"),
-                        }
-                    }
-                    "--notes" => {
-                        notes = Some(parse_notes(
-                            it.next()
-                                .ok_or_else(|| anyhow::anyhow!("--notes needs a value"))?,
-                        )?)
-                    }
-                    "--genre" => genres.push(it.next().cloned().unwrap_or_default()),
-                    "--instrument" => instruments.push(it.next().cloned().unwrap_or_default()),
-                    "--limit" => limit = it.next().and_then(|x| x.parse().ok()).unwrap_or(10),
-                    "--json" => json = true,
-                    other => anyhow::bail!("unknown argument {other}\n{USAGE}"),
-                }
-            }
-            let req = SearchRequest {
-                notes: notes.ok_or_else(|| anyhow::anyhow!("--notes is required"))?,
-                mode,
-                filters: Some(Filters {
-                    genres: Some(genres),
-                    instruments: Some(instruments),
-                    ..Default::default()
-                }),
-                limit: Some(limit),
-                max_per_song: None,
-            };
-            let out = search(&cat, &req, &SearchOptions::default())
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let resp = types::search_response(&cat, &out);
-            if json {
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else {
-                println!(
-                    "{} results in {:.2} ms ({} candidates)",
-                    resp.results.len(),
-                    resp.took_ms,
-                    resp.candidates_considered
-                );
-                for r in &resp.results {
-                    println!(
-                        "#{:<2} {:.3} {:<40} line {:<3} {:<7} m.{}:{} - m.{}:{}  t={:+}  pitch={:.2} rhythm={:.2} theme={:.2} top={}{}",
-                        r.rank,
-                        r.score,
-                        r.song.title,
-                        r.line.line_id,
-                        format!("{:?}", r.line.kind).to_lowercase(),
-                        r.span.start_measure_label,
-                        r.span.start_beat,
-                        r.span.end_measure_label,
-                        r.span.end_beat,
-                        r.transposition,
-                        r.score_breakdown.pitch,
-                        r.score_breakdown.rhythm,
-                        r.score_breakdown.theme,
-                        r.score_breakdown.top_line,
-                        r.theme_id
-                            .map(|t| format!(" theme={t}"))
-                            .unwrap_or_default()
-                    );
-                }
-            }
-        }
-        "bench" => bench(&cat, &load_stats, &args[1..])?,
-        _ => anyhow::bail!("unknown command '{cmd}'\n{USAGE}"),
+        "search" => run_search(&cat, args)?,
+        "bench" => bench(&cat, &load_stats, args)?,
+        _ => unreachable!(),
     }
     Ok(())
 }

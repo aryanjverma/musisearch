@@ -162,7 +162,8 @@ pub fn smith_waterman_gated_with_scratch(
     if sc.ends.is_empty() {
         return vec![];
     }
-    sc.ends.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
+    sc.ends
+        .sort_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
     sc.picked.clear();
     let mut out = Vec::with_capacity(max_hits.min(sc.ends.len()));
     let min_gap = m.max(1);

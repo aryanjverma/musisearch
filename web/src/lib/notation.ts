@@ -28,7 +28,7 @@ const WRITABLE: [number, DurationName, boolean][] = [
 ]
 WRITABLE.forEach((v) => { v[0] *= 3 })
 
-export type AccidentalSign = '#' | 'b' | 'n' | '##' | 'bb'
+type AccidentalSign = '#' | 'b' | 'n' | '##' | 'bb'
 
 export interface Piece {
   triplet?: number

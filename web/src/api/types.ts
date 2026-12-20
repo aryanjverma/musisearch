@@ -44,7 +44,7 @@ export interface SongSummary {
   themeCount: number
 }
 
-export type LineKind = 'skyline' | 'bass' | 'voice'
+type LineKind = 'skyline' | 'bass' | 'voice'
 
 export interface LineInfo {
   lineId: number
@@ -65,7 +65,7 @@ export interface NoteOut {
   beat: number
 }
 
-export interface ThemeOccurrence extends Span {
+interface ThemeOccurrence extends Span {
   lineId: number
 }
 
@@ -73,11 +73,6 @@ export interface Theme {
   themeId: number
   noteCount: number
   occurrences: ThemeOccurrence[]
-}
-
-export interface SongDetail extends SongSummary {
-  lines: LineInfo[]
-  themes: Theme[]
 }
 
 export interface HealthResponse {
@@ -89,28 +84,23 @@ export interface HealthResponse {
   buildMs: number
 }
 
-export interface SongsResponse {
-  songs: SongSummary[]
-  total: number
-}
-
 export interface LineNotesResponse {
   lineId: number
   notes: NoteOut[]
 }
 
-export interface NamedCount {
+interface NamedCount {
   name: string
   count: number
 }
 
-export interface KeyFacet {
+interface KeyFacet {
   key: KeySig
   name: string
   count: number
 }
 
-export interface TimeSigFacet {
+interface TimeSigFacet {
   timeSignature: TimeSig
   count: number
 }
@@ -179,7 +169,7 @@ export interface SearchResult {
   repeats: RepeatMatch[]
 }
 
-export interface RepeatMatch {
+interface RepeatMatch {
   lineId: number
   span: Span
   score: number
@@ -193,7 +183,7 @@ export interface SearchResponse {
   candidatesConsidered: number
 }
 
-export type ApiErrorCode = 'bad_request' | 'query_too_short' | 'not_found' | 'rate_limited' | 'internal'
+type ApiErrorCode = 'bad_request' | 'query_too_short' | 'not_found' | 'rate_limited' | 'internal'
 
 export interface ApiErrorBody {
   error: { code: ApiErrorCode; message: string }

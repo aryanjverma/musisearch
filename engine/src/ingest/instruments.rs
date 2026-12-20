@@ -34,15 +34,6 @@ impl Family {
     }
 }
 
-/// Lowercased words of `s` (letters and digits).
-fn words(s: &str) -> Vec<String> {
-    s.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
 /// Keyword table, checked in order: specific instruments before voice ranges, because
 /// "alto sax", "tenor trombone", "bass guitar" and "baritone horn" are not singers.
 const NAME_FAMILIES: &[(&[&str], Family)] = &[
@@ -266,7 +257,7 @@ const NAME_FAMILIES: &[(&[&str], Family)] = &[
 
 /// Classify a free-text part or instrument name, if any keyword matches.
 pub fn family_from_name(name: &str) -> Option<Family> {
-    let ws = words(name);
+    let ws = super::words(name);
     if ws.is_empty() {
         return None;
     }

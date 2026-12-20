@@ -16,8 +16,6 @@ import type {
   SearchRequest,
   SearchResponse,
   SearchResult,
-  SongDetail,
-  SongsResponse,
   SongSummary,
   Theme,
   TimeSig,
@@ -312,22 +310,6 @@ export function mockHealth(): Promise<HealthResponse> {
     noteCount: lines.reduce((n, l) => n + l.notes.length, 0),
     buildMs: 12,
   })
-}
-
-export function mockListSongs(params: { q?: string; genre?: string }): Promise<SongsResponse> {
-  const q = params.q?.toLowerCase().trim()
-  const g = params.genre?.toLowerCase().trim()
-  const songs = catalog
-    .map((c) => c.summary)
-    .filter((s) => !q || s.title.toLowerCase().includes(q) || (s.composer ?? '').toLowerCase().includes(q))
-    .filter((s) => !g || s.genres.some((x) => x.toLowerCase() === g))
-  return delay({ songs, total: songs.length })
-}
-
-export async function mockGetSong(id: string): Promise<SongDetail> {
-  await delay(null)
-  const s = findSong(id)
-  return { ...s.summary, lines: s.lines.map((l) => l.info), themes: s.themes }
 }
 
 export function mockFacets(): Promise<FacetsResponse> {

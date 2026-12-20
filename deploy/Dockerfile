@@ -8,7 +8,7 @@
 # Run with the corpus and snapshot mounted at /data:
 #   docker run -d --name musisearch -p 127.0.0.1:8080:8080 \
 #     -v /srv/musisearch/data:/data \
-#     -e MUSISEARCH_ALLOWED_ORIGINS=https://musisearch.pages.dev \
+#     -e MUSISEARCH_ALLOWED_ORIGINS=https://musisearch.vercel.app \
 #     -e MUSISEARCH_TRUST_PROXY=1 \
 #     musisearch
 #

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import * as Tone from 'tone'
 import { quartersToSeconds } from '../lib/music'
 
-export const DEFAULT_BPM = 100
+const DEFAULT_BPM = 100
 
 export interface PlayEvent {
   midi: number

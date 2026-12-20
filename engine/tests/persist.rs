@@ -3,10 +3,11 @@
 use axum::body::Body;
 use http_body_util::BodyExt;
 use musisearch_engine::api;
-use musisearch_engine::{
-    BuildParams, CatalogLoadOptions, CorpusFingerprint, SnapshotError, read_snapshot, write_snapshot,
-};
 use musisearch_engine::search::{Mode, SearchOptions, SearchRequest};
+use musisearch_engine::{
+    BuildParams, CatalogLoadOptions, CorpusFingerprint, SnapshotError, read_snapshot,
+    write_snapshot,
+};
 use musisearch_engine::{Catalog, search};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -65,7 +66,12 @@ fn assert_hits_equal(
         assert_eq!(ha.line, hb.line, "line mismatch");
         assert_eq!(ha.start, hb.start, "start mismatch");
         assert_eq!(ha.transposition, hb.transposition);
-        assert!((ha.score - hb.score).abs() < 1e-9, "score {:?} vs {:?}", ha, hb);
+        assert!(
+            (ha.score - hb.score).abs() < 1e-9,
+            "score {:?} vs {:?}",
+            ha,
+            hb
+        );
     }
 }
 
@@ -90,7 +96,7 @@ fn round_trip_identical_search_and_api() {
     let snap_path = std::env::temp_dir().join("musisearch-persist-roundtrip.msidx");
     write_snapshot(&snap_path, &cat, &dir).unwrap();
     let loaded = read_snapshot(&snap_path, &dir).unwrap();
-  let _ = std::fs::remove_file(&snap_path);
+    let _ = std::fs::remove_file(&snap_path);
 
     assert_eq!(cat.songs.len(), loaded.songs.len());
     assert_eq!(cat.lines.len(), loaded.lines.len());
@@ -124,10 +130,8 @@ fn round_trip_identical_search_and_api() {
 
 fn copy_corpus_to_temp() -> PathBuf {
     let src = corpus();
-    let dest = std::env::temp_dir().join(format!(
-        "musisearch-persist-corpus-{}",
-        std::process::id()
-    ));
+    let dest =
+        std::env::temp_dir().join(format!("musisearch-persist-corpus-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     copy_dir_recursive(&src, &dest);
     dest
@@ -191,7 +195,7 @@ fn header_mismatch_triggers_rebuild() {
     Catalog::build_and_save(&dir, &snap_path).unwrap();
 
     let mut bytes = std::fs::read(&snap_path).unwrap();
-  let ver = env!("CARGO_PKG_VERSION");
+    let ver = env!("CARGO_PKG_VERSION");
     if let Some(off) = bytes.windows(ver.len()).position(|w| w == ver.as_bytes()) {
         bytes[off + ver.len() - 1] = b'X';
     } else {

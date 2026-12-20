@@ -160,7 +160,7 @@ curl -s https://yourname.duckdns.org/api/health
 
 ---
 
-## 4. Web app on Vercel (recommended)
+## 4. Web app on Vercel
 
 `web/vercel.json` already sets the framework (Vite), build command, output directory and caching/security headers.
 
@@ -184,37 +184,15 @@ npx vercel --prod
 
 `VITE_API_BASE` is baked in at **build time**: after changing it, redeploy. Add the `*.vercel.app` URL (and any custom domain) to `MUSISEARCH_ALLOWED_ORIGINS` (step 5). Preview deployments get their own URLs and are blocked by CORS unless you add them.
 
-## 4b. Alternative: Cloudflare Pages
-
-1. Push the repo to GitHub (it already is).
-2. Cloudflare dashboard → **Workers & Pages → Create → Pages → Connect to Git** and pick the repo.
-3. Build settings:
-
-   | Setting | Value |
-   |---|---|
-   | Production branch | `main` (or the branch you deploy) |
-   | Framework preset | None (or Vite) |
-   | Root directory | `web` |
-   | Build command | `npm ci && npm run build` |
-   | Build output directory | `dist` |
-   | Environment variable | `VITE_API_BASE` = `https://yourname.duckdns.org` (no trailing slash) |
-   | Environment variable | `NODE_VERSION` = `22` |
-
-4. Save and deploy. The site is published at `https://<project>.pages.dev`. You can add a custom domain under *Custom domains*.
-
-`VITE_API_BASE` is baked in at **build time**. After changing it, trigger a new deployment (Deployments → Retry, or push a commit).
-
----
-
 ## 5. Wire CORS
 
-The browser calls the API from the Pages origin, so the server must allow it. In `/etc/musisearch.env`:
+The browser calls the API from the Vercel origin, so the server must allow it. In `/etc/musisearch.env`:
 
 ```sh
 MUSISEARCH_ALLOWED_ORIGINS=https://musisearch.vercel.app,https://musisearch.example.com
 ```
 
-Use the exact scheme and host, with no path and no trailing slash. List every origin you use (custom domain, `http://localhost:5173` only if you want local dev against production). Pages *preview* deployments get their own `https://<hash>.<project>.pages.dev` URLs and are blocked unless you add them (Vercel previews likewise). Then:
+Use the exact scheme and host, with no path and no trailing slash. List every origin you use (custom domain, `http://localhost:5173` only if you want local dev against production). Vercel *preview* deployments get their own URLs and are blocked unless you add them. Then:
 
 ```sh
 sudo systemctl restart musisearch
@@ -237,7 +215,7 @@ sudo systemctl restart musisearch
 
 The server also detects a stale snapshot on startup and rebuilds it by itself (slower, ~2.4 GB RAM). Building with `build-index` first keeps downtime to a few seconds.
 
-**Web:** push to the production branch. Cloudflare Pages rebuilds automatically.
+**Web:** push to the production branch if the Vercel project is connected to GitHub, or run `npx vercel --prod` from `web/`.
 
 **Docker instead of systemd (optional):** `deploy/Dockerfile` builds both binaries for amd64 or arm64:
 
@@ -245,7 +223,7 @@ The server also detects a stale snapshot on startup and rebuilds it by itself (s
 docker build -f deploy/Dockerfile -t musisearch .
 docker run -d --name musisearch --restart unless-stopped -p 127.0.0.1:8080:8080 \
   -v /srv/musisearch/data:/data \
-  -e MUSISEARCH_ALLOWED_ORIGINS=https://musisearch.pages.dev -e MUSISEARCH_TRUST_PROXY=1 \
+  -e MUSISEARCH_ALLOWED_ORIGINS=https://musisearch.vercel.app -e MUSISEARCH_TRUST_PROXY=1 \
   musisearch
 # snapshot built by the same image:
 docker run --rm -v /srv/musisearch/data:/data musisearch musisearch --corpus /data/corpus build-index --out /data/index.msidx
@@ -280,7 +258,7 @@ If you add files from other sources, check each license before serving it. The s
 **CORS error in the browser console** ("No 'Access-Control-Allow-Origin' header").
 - The page's exact origin (look at the address bar) must be in `MUSISEARCH_ALLOWED_ORIGINS`. Restart the service after editing.
 - If the request itself failed (502, timeout, rate-limited 429), the browser often reports it as a CORS error too. Check the Network tab status code.
-- The built site calls `localhost:8080`: `VITE_API_BASE` was not set at build time. Set it in Pages and redeploy.
+- The built site calls `localhost:8080`: `VITE_API_BASE` was not set at build time. Set it in the Vercel project and redeploy.
 
 **Out of memory / restart loop.** `journalctl -u musisearch | grep -i -e oom -e killed`.
 - A stale or mismatched snapshot makes the server rebuild (~3.3 GB solo piano, ~15 GB all instruments) on every start. Rebuild the snapshot with `build-index` (step 6).
@@ -294,5 +272,5 @@ If you add files from other sources, check each license before serving it. The s
 
 ## Fallback hosting options
 
-- **Azure for Students:** about $100 of credit, no card needed (verify with your utexas.edu email), renewable yearly while you're a student. A 4 GB VM (e.g. `B2s`, x86) runs this exact setup (`setup-oracle.sh` works on any Ubuntu) for a few months on the credit. In Azure the firewall is the NSG; there are no iptables REJECT rules.
+- **Azure for Students:** about $100 of credit, no card needed (verify with your school email), renewable yearly while you're a student. A 4 GB VM (e.g. `B2s`, x86) runs this exact setup (`setup-oracle.sh` works on any Ubuntu) for a few months on the credit. In Azure the firewall is the NSG; there are no iptables REJECT rules.
 - **Google Cloud Run:** deploy `deploy/Dockerfile` with 2 GiB memory and min instances 0, so it scales to zero and stays within the free tier for light use. The catch: the corpus and snapshot must be baked into the image or mounted (Cloud Storage FUSE), and every cold start loads the ~650 MB snapshot, so the first request after idle takes several seconds or more.

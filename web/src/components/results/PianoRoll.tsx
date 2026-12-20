@@ -16,7 +16,7 @@ interface RollProps {
 }
 
 /** SVG piano roll: time left→right, pitch bottom→top, matched notes highlighted, bar lines from the notes' measures. */
-export function PianoRoll({ notes, matched }: RollProps) {
+function PianoRoll({ notes, matched }: RollProps) {
   const all = notes.length ? notes : matched
   if (all.length === 0) return <p className="muted small">No notes in this range.</p>
   const matchedKeys = new Set(matched.map(noteKey))

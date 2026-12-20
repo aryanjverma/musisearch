@@ -19,7 +19,7 @@ export interface EditorNote {
 export type ClefSetting = 'auto' | 'treble' | 'bass'
 
 /** Value whose triplet (3 notes) lasts as long as the key, e.g. quarter -> triplet eighths. */
-export const TRIPLET_OF: Partial<Record<DurationName, DurationName>> = {
+const TRIPLET_OF: Partial<Record<DurationName, DurationName>> = {
   whole: 'half',
   half: 'quarter',
   quarter: 'eighth',
@@ -258,7 +258,7 @@ function deleteSelection(state: QueryState, selectAfter: 'prev' | 'next'): Query
 }
 
 /** True when more than one note is selected: only transposition and deletion apply then. */
-export function hasRange(state: Pick<QueryState, 'selected' | 'anchor'>): boolean {
+function hasRange(state: Pick<QueryState, 'selected' | 'anchor'>): boolean {
   return state.anchor !== null && state.selected !== null && state.anchor !== state.selected
 }
 
@@ -277,7 +277,7 @@ function syncToolbar(state: QueryState): QueryState {
 }
 
 /** The nearest pitched note before `index` (the reference for letter entry). */
-export function previousPitch(notes: EditorNote[], index: number): number | null {
+function previousPitch(notes: EditorNote[], index: number): number | null {
   for (let i = Math.min(index, notes.length) - 1; i >= 0; i--) {
     const m = notes[i].midi
     if (m !== null) return m

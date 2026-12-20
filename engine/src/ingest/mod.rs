@@ -102,6 +102,15 @@ pub struct LoadStats {
     pub failure_reasons: FxHashMap<String, usize>,
 }
 
+/// Lowercased words of `s` (runs of letters and digits), for matching part names and titles.
+pub(crate) fn words(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 pub fn file_format(path: &Path) -> Option<Format> {
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
     match ext.as_str() {
