@@ -93,7 +93,7 @@ cd web
 npm install
 npm run dev
 ```
-Open [http://localhost:5173](http://localhost:5173). To work on the UI without the engine running, run `npm run dev:mock`. To point it at another server or deploy it as a static site (e.g. Cloudflare Pages), see [`web/README.md`](web/README.md).
+Open [http://localhost:5173](http://localhost:5173). To work on the UI without the engine running, run `npm run dev:mock`. To point it at another server or deploy it as a static site (e.g. Vercel or Cloudflare Pages), see [`web/README.md`](web/README.md).
 
 ### CLI
 ```sh
@@ -167,7 +167,7 @@ POST /api/search
 Each result includes the song, the matched line, the measure span, a score with breakdown, the transposition, any theme it falls in, and the matched notes. See [`docs/DESIGN.md`](docs/DESIGN.md) for the full contract.
 
 ## 🌐 Deploying
-musisearch can be hosted for free: the web app as a static site on Cloudflare Pages, and the API on an Oracle Cloud Always Free ARM VM behind Caddy for automatic HTTPS. [`docs/DEPLOY.md`](docs/DEPLOY.md) is the step-by-step guide. [`deploy/`](deploy) has a setup script, a systemd unit, a Caddyfile, an env template and a Dockerfile.
+musisearch can be hosted for free: the web app as a static site on Vercel (or Cloudflare Pages), and the API on an Oracle Cloud Always Free ARM VM behind Caddy for automatic HTTPS. [`docs/DEPLOY.md`](docs/DEPLOY.md) is the step-by-step guide. [`deploy/`](deploy) has a setup script, a systemd unit, a Caddyfile, an env template and a Dockerfile.
 
 ## 🗺️ Roadmap
 - Large public-domain piano catalog (PDMX piano subset) with a persisted index

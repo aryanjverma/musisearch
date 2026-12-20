@@ -23,9 +23,13 @@ MusicXML generation, OSMD helpers), `src/hooks` (Tone.js playback, in-view), `sr
 | `VITE_API_BASE` | `http://localhost:8080` | API server URL, no trailing slash |
 | `VITE_MOCK` | unset | `1` = fixture data instead of the server; ignored by `npm run build` |
 
-## Deploying (Cloudflare Pages)
+## Deploying (Vercel or Cloudflare Pages)
 
 The build is a static site in `dist/`, served from the site root; the API is hosted separately.
+
+- **Vercel:** `vercel.json` sets the build and the same headers as `_headers`. Import the repo with Root Directory
+  `web`, or run `npx vercel --prod` from this folder. Step-by-step: [`docs/DEPLOY.md`](../docs/DEPLOY.md#4-web-app-on-vercel-recommended).
+- **Cloudflare Pages:** the settings below.
 
 - Root directory `web`, build command `npm run build`, output directory `dist`.
 - Set `VITE_API_BASE` (e.g. `https://api.example.com`) in the Pages project's variables for Production and Preview,

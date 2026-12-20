@@ -3,7 +3,7 @@
 A setup that costs $0 a month:
 
 ```
-browser ──► Cloudflare Pages (static web/dist)            https://musisearch.pages.dev
+browser ──► Vercel (static web/dist)                      https://musisearch.vercel.app
    │
    └──────► Caddy (HTTPS, Let's Encrypt) on an Oracle VM   https://musisearch.duckdns.org
               └──► musisearch-server on 127.0.0.1:8080
@@ -151,7 +151,31 @@ curl -s https://yourname.duckdns.org/api/health
 
 ---
 
-## 4. Web app on Cloudflare Pages
+## 4. Web app on Vercel (recommended)
+
+`web/vercel.json` already sets the framework (Vite), build command, output directory and caching/security headers.
+
+**From the dashboard (auto-deploys on every push):**
+
+1. <https://vercel.com/new> → sign in with GitHub (the free Hobby plan is enough) → import `musisearch`.
+2. Set **Root Directory** to `web`. Everything else is read from `vercel.json`.
+3. Under **Environment Variables** add `VITE_API_BASE` = `https://yourname.duckdns.org` (no trailing slash).
+4. If you deploy a branch other than `main`, set it under *Settings → Git → Production Branch*.
+5. Deploy. The site is at `https://<project>.vercel.app`.
+
+**From your laptop (no Git integration needed):**
+
+```sh
+cd web
+npx vercel login                       # once, opens the browser
+npx vercel link                        # create/link the project; root is this folder
+npx vercel env add VITE_API_BASE production   # paste https://yourname.duckdns.org
+npx vercel --prod
+```
+
+`VITE_API_BASE` is baked in at **build time**: after changing it, redeploy. Add the `*.vercel.app` URL (and any custom domain) to `MUSISEARCH_ALLOWED_ORIGINS` (step 5). Preview deployments get their own URLs and are blocked by CORS unless you add them.
+
+## 4b. Alternative: Cloudflare Pages
 
 1. Push the repo to GitHub (it already is).
 2. Cloudflare dashboard → **Workers & Pages → Create → Pages → Connect to Git** and pick the repo.
@@ -178,14 +202,14 @@ curl -s https://yourname.duckdns.org/api/health
 The browser calls the API from the Pages origin, so the server must allow it. In `/etc/musisearch.env`:
 
 ```sh
-MUSISEARCH_ALLOWED_ORIGINS=https://musisearch.pages.dev,https://musisearch.example.com
+MUSISEARCH_ALLOWED_ORIGINS=https://musisearch.vercel.app,https://musisearch.example.com
 ```
 
-Use the exact scheme and host, with no path and no trailing slash. List every origin you use (custom domain, `http://localhost:5173` only if you want local dev against production). Pages *preview* deployments get their own `https://<hash>.<project>.pages.dev` URLs and are blocked unless you add them. Then:
+Use the exact scheme and host, with no path and no trailing slash. List every origin you use (custom domain, `http://localhost:5173` only if you want local dev against production). Pages *preview* deployments get their own `https://<hash>.<project>.pages.dev` URLs and are blocked unless you add them (Vercel previews likewise). Then:
 
 ```sh
 sudo systemctl restart musisearch
-curl -sI -H 'Origin: https://musisearch.pages.dev' https://yourname.duckdns.org/api/health | grep -i access-control
+curl -sI -H 'Origin: https://musisearch.vercel.app' https://yourname.duckdns.org/api/health | grep -i access-control
 ```
 
 ---
