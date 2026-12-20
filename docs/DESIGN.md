@@ -34,7 +34,7 @@ engine/   Cargo.toml   (lib musisearch_engine; bins musisearch-server, musisearc
   src/persist.rs       SnapshotHeader, corpus fingerprint, read_snapshot/write_snapshot, SnapshotStore trait
   src/search/{mod,filters,candidates,align,score}.rs
   src/api/{types,routes}.rs   serde DTOs (rename_all="camelCase"); router(Arc<Catalog>)
-  src/bin/server.rs    --corpus ../corpus --port 8080 (env MUSISEARCH_CORPUS)
+  src/bin/server.rs    --corpus ../corpus --port 8080 (env MUSISEARCH_*; see --help)
   src/bin/cli.rs       index | songs | themes <id> | search --mode any --notes "60:1,62:0.5,r:1,64:1" [--genre x]
   tests/{ingest,search,api}.rs
 web/      Vite + React + TS
@@ -186,10 +186,11 @@ score = 0.85*base + 0.10*themeOverlap + 0.05*isTop
 
 ## 4. Frozen HTTP API
 
-- The server listens on port 8080.
-- CORS allows `http://localhost:5173` and `http://127.0.0.1:5173`.
+- The server listens on port 8080 by default.
+- By default, CORS allows `http://localhost:5173` and `http://127.0.0.1:5173`. Use `--allow-origin` / `MUSISEARCH_ALLOWED_ORIGINS` to set the allowed origins for a deploy.
 - All JSON uses camelCase.
 - Errors use HTTP status 400, 404 or 500 with this body: `{ error: { code: "bad_request"|"query_too_short"|"not_found"|"internal", message: string } }`.
+- The deploy hardening layer adds statuses with the same body: 413 `payload_too_large` (search body over 64 KB), 429 `rate_limited` (per-IP limit with a `Retry-After` header; default 60 searches/min) and 503 `timeout` (request took over 10 s). A search with more than 256 `notes` entries, rests included, returns 400 `bad_request`.
 
 ```ts
 type Mode = "exact" | "any";
