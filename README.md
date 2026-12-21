@@ -11,7 +11,7 @@
 ![musisearch: a melody entered on the staff and the matching scores](docs/screenshot.png)
 
 - **~70,000 public-domain scores** from [PDMX](https://zenodo.org/records/15571083): piano, voice, strings, winds, brass, guitar and more, one arrangement per song
-- **Any key or exact key:** find a melody at any transposition, or only in the key you entered (any octave)
+- **Exact or relative match:** find the exact pitches you entered (in any octave), or the same melody starting on any note
 - **Forgiving:** tolerates wrong, extra and missing notes, and an approximate rhythm
 - **Finds melodies anywhere in a score:** top line, bass line, inner voices and every part of an ensemble
 - **Fast:** a median of 36–170 ms per query over 78 million notes, and under 50 ms with an instrument filter ([benchmarks](docs/BENCHMARKS.md))
@@ -20,7 +20,7 @@
 ## How it works
 
 1. **Scores become lines.** Each MusicXML/MIDI score is split into monophonic lines: the top line and bass line of each staff, each notated voice, and for ensembles a top line across all instruments. Transposing instruments are stored at concert pitch. Every line is searchable; the main melody gets a small ranking boost.
-2. **Lines become n-grams.** Each line is indexed as overlapping **interval** n-grams (pitch steps between notes, so one lookup covers all 12 keys) and **key-specific** n-grams (for exact-key search).
+2. **Lines become n-grams.** Each line is indexed as overlapping **interval** n-grams (pitch steps between notes, so one lookup covers all 12 keys) and **key-specific** n-grams (for exact-match search).
 3. **Candidates by voting.** The query's n-grams vote for (line, offset) pairs. Nearby offsets also count, so an extra or missing note doesn't lose the match. Very short or error-prone queries get an extra error-tolerant candidate pass.
 4. **Verification.** The best candidates are aligned to the query with **Smith–Waterman** local alignment (partial credit for near-miss notes, gaps for insertions and deletions). Rhythm is compared as **ratios between successive note lengths**, so it's tempo-independent.
 5. **Ranking.** Pitch and rhythm similarity, overlap with the piece's detected **themes** (repeated passages, usually the part people remember) and a melody-line boost are combined into one 0–1 score. Repeats of the match within a song are grouped together.

@@ -65,7 +65,7 @@ export function ResultsList({ state, playback, onRetry, hasFilters }: Props) {
           {response.results.length} {response.results.length === 1 ? 'match' : 'matches'}
         </span>
         <span className="muted">
-          {response.mode === 'exact' ? 'exact key' : 'any key'} · {response.queryNoteCount} notes ·{' '}
+          {response.mode === 'exact' ? 'exact match' : 'relative match'} · {response.queryNoteCount} notes ·{' '}
           {response.candidatesConsidered.toLocaleString()} candidates · {response.tookMs.toFixed(1)} ms
         </span>
         {loading && <span className="muted">Updating…</span>}
@@ -74,7 +74,7 @@ export function ResultsList({ state, playback, onRetry, hasFilters }: Props) {
         <div className="empty-state" style={{ border: 0, borderRadius: 0 }}>
           <p>
             {response.mode === 'exact'
-              ? 'No matches in this key. Try Any key.'
+              ? 'No matches at these exact pitches. Try Relative match.'
               : 'No matches. Check notes and rhythm.'}
             {hasFilters && ' Active filters may be limiting results.'}
           </p>

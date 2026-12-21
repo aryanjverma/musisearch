@@ -435,8 +435,8 @@ const FAQ_ITEMS = [
     a: 'Enter at least four pitched notes on the staff editor, click the on-screen piano keyboard, or type note letters A–G on your computer keyboard, then press Search (or Enter). musisearch searches ~70,000 scores and shows the exact matching bars as rendered sheet music with playback.',
   },
   {
-    q: 'What is the difference between Any key and Exact key search?',
-    a: 'Exact key finds passages written in the same key you entered (in any octave). Any key searches by pitch intervals, so it finds the melody even if you remember it in a different key, and reports the transposition.',
+    q: 'What is the difference between Exact match and Relative match?',
+    a: 'Exact match finds the same pitches you entered, in any octave. Relative match compares the steps between notes, so it finds the melody even if you remember it starting on a different note, and reports how far it is transposed.',
   },
   {
     q: 'What if I remember a wrong note or approximate rhythm?',
@@ -475,8 +475,8 @@ function AboutSection() {
               letters <kbd>A</kbd>–<kbd>G</kbd> on your keyboard (plus rhythm and rests).
             </li>
             <li>
-              <strong>Pick a key mode.</strong> Use <em>Any key</em> to find a song regardless of transposition, or{' '}
-              <em>Exact key</em> to match the key you entered.
+              <strong>Pick a match mode.</strong> Use <em>Relative match</em> to find a melody starting on any note, or{' '}
+              <em>Exact match</em> to match the exact pitches you entered.
             </li>
             <li>
               <strong>Refine and listen.</strong> Filter by instrument, key signature, time signature, tempo, or

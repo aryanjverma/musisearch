@@ -57,11 +57,11 @@ export function measureRange(span: Span): string {
 }
 
 export function transpositionLabel(t: number): string {
-  if (t === 0) return 'Original key'
+  if (t === 0) return 'Same pitches'
   const abs = Math.abs(t)
   if (abs % 12 === 0) {
     const oct = abs / 12
-    return `Same key · ${oct} octave${oct === 1 ? '' : 's'} ${t > 0 ? 'higher' : 'lower'}`
+    return `Same pitches · ${oct} octave${oct === 1 ? '' : 's'} ${t > 0 ? 'higher' : 'lower'}`
   }
   return `${t > 0 ? '+' : '−'}${abs} semitone${abs === 1 ? '' : 's'}`
 }

@@ -16,7 +16,7 @@ export const EXAMPLES: Example[] = [
   },
   {
     label: 'Happy Birthday (in D)',
-    hint: 'Happy Birthday a step higher than usual — use “Any key”',
+    hint: 'Happy Birthday a step higher than usual — use “Relative match”',
     notes: [q(69, 'eighth', true), q(69, 'sixteenth'), q(71), q(69), q(74), q(73, 'half')],
   },
   {

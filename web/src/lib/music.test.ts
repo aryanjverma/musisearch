@@ -72,8 +72,8 @@ describe('names and labels', () => {
     expect(measureRange({ startMeasure: 5, endMeasure: 8, startBeat: 0, endBeat: 1, startMeasureLabel: '5', endMeasureLabel: '8' })).toBe('m. 5–8')
     expect(transpositionLabel(3)).toBe('+3 semitones')
     expect(transpositionLabel(-1)).toBe('−1 semitone')
-    expect(transpositionLabel(-12)).toBe('Same key · 1 octave lower')
-    expect(transpositionLabel(24)).toBe('Same key · 2 octaves higher')
+    expect(transpositionLabel(-12)).toBe('Same pitches · 1 octave lower')
+    expect(transpositionLabel(24)).toBe('Same pitches · 2 octaves higher')
   })
 })
 

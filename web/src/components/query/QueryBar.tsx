@@ -14,8 +14,8 @@ interface Props {
 }
 
 const MODE_HELP: Record<Mode, string> = {
-  exact: 'Same key as entered.',
-  any: 'Any key; transposition reported.',
+  exact: 'Same pitches as entered, in any octave.',
+  any: 'Same melody starting on any note; transposition shown.',
 }
 
 export function QueryBar(p: Props) {
@@ -23,7 +23,7 @@ export function QueryBar(p: Props) {
   return (
     <div className="query-bar">
       <div className="mode-row">
-        <div className="seg" role="radiogroup" aria-label="Key matching">
+        <div className="seg" role="radiogroup" aria-label="Match mode">
           {(['exact', 'any'] as const).map((m) => (
             <button
               key={m}
@@ -34,7 +34,7 @@ export function QueryBar(p: Props) {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => p.onMode(m)}
             >
-              {m === 'exact' ? 'Exact key' : 'Any key'}
+              {m === 'exact' ? 'Exact match' : 'Relative match'}
             </button>
           ))}
         </div>

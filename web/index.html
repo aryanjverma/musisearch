@@ -57,7 +57,7 @@
             "name": "musisearch",
             "alternateName": "musisearch Melody Search",
             "url": "https://musisearch.vercel.app/",
-            "description": "Search ~70,000 public-domain sheet music scores by melody or notes. Enter a tune on a staff editor, on-screen piano, or computer keyboard, search in any key or the exact key, and view and play the matching bars.",
+            "description": "Search ~70,000 public-domain sheet music scores by melody or notes. Enter a tune on a staff editor, on-screen piano, or computer keyboard, search by exact pitches or relative to any starting note, and view and play the matching bars.",
             "applicationCategory": "MusicApplication",
             "operatingSystem": "Any",
             "browserRequirements": "Requires JavaScript",
@@ -82,10 +82,10 @@
               },
               {
                 "@type": "Question",
-                "name": "What is the difference between Any key and Exact key search?",
+                "name": "What is the difference between Exact match and Relative match?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Exact key finds passages written in the same key you entered (in any octave). Any key searches by pitch intervals, so it finds the melody even if you remember it in a different key, and reports the transposition."
+                  "text": "Exact match finds the same pitches you entered, in any octave. Relative match compares the steps between notes, so it finds the melody even if you remember it starting on a different note, and reports how far it is transposed."
                 }
               },
               {
@@ -126,7 +126,7 @@
         <p>
           musisearch is a free, open-source melody search tool that lets you search ~70,000 public-domain sheet music
           scores by melody or notes. Enter a tune on the interactive staff editor, on-screen piano, or computer
-          keyboard to find matching bars in any key or the exact key, with playback and filters for instrument, key,
+          keyboard to find matching bars by exact pitches or relative to any starting note, with playback and filters for instrument, key,
           time signature, tempo, and genre.
         </p>
         <p>
