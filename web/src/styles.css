@@ -548,6 +548,11 @@ input[type='number'] {
   border-color: #1a6cff;
   color: #0b4fd6;
 }
+.nit-remove {
+  gap: 5px;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
 .nit-tuplet {
   font-style: italic;
   font-weight: 600;

@@ -293,6 +293,8 @@ export default function App() {
               rhythmLocked={range !== null && range[1] > range[0]}
               onTriplet={() => dispatch({ type: 'makeTriplet' })}
               editingSelected={q.selected !== null}
+              selectedCount={range ? range[1] - range[0] + 1 : 0}
+              onRemove={() => dispatch({ type: 'backspace' })}
               canUndo={canUndo(q)}
               canRedo={canRedo(q)}
               keyFifths={q.keyFifths}

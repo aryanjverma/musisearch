@@ -44,6 +44,9 @@ interface Props {
   rhythmLocked: boolean
   onTriplet: () => void
   editingSelected: boolean
+  /** How many notes the remove button would act on (0 disables it). */
+  selectedCount: number
+  onRemove: () => void
   canUndo: boolean
   canRedo: boolean
   keyFifths: number
@@ -142,6 +145,21 @@ export function NoteInputToolbar(p: Props) {
             <kbd aria-hidden="true">{ACC_KEY[k]}</kbd>
           </button>
         ))}
+      </div>
+      <div className="nit-group">
+        <button
+          type="button"
+          className="nit-btn nit-remove"
+          title="Remove the selected note (Backspace)"
+          onMouseDown={keepFocus}
+          onClick={p.onRemove}
+          disabled={p.selectedCount === 0}
+        >
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+            <path d="M7 4h10a1 1 0 011 1v10a1 1 0 01-1 1H7l-5-6zM9.5 7.5l5 5M14.5 7.5l-5 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          {p.selectedCount > 1 ? 'Remove notes' : 'Remove note'}
+        </button>
       </div>
       <div className="nit-group">
         <button type="button" className="nit-btn" aria-label="Undo" title="Undo (Ctrl+Z)" onMouseDown={keepFocus} onClick={p.onUndo} disabled={!p.canUndo}>
