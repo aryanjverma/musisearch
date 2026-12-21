@@ -3,13 +3,25 @@ import type { PolySynth } from 'tone'
 import { quartersToSeconds } from '../lib/music'
 
 const DEFAULT_BPM = 100
+const PREFETCH_DELAY_MS = 1500
 
 type ToneModule = typeof import('tone')
 
+let loadedTone: ToneModule | null = null
 let toneModule: Promise<ToneModule> | null = null
 function loadTone(): Promise<ToneModule> {
-  if (!toneModule) toneModule = import('tone')
+  if (!toneModule) {
+    toneModule = import('tone').then((m) => {
+      loadedTone = m
+      return m
+    })
+  }
   return toneModule
+}
+
+function prefetchTone() {
+  if (loadedTone || toneModule) return
+  void loadTone().catch(() => undefined)
 }
 
 export interface PlayEvent {
@@ -32,7 +44,8 @@ function makeSynth(Tone: ToneModule): PolySynth {
 }
 
 /**
- * Tone.js playback (lazy-loaded on first user gesture so initial load stays lighter).
+ * Tone.js playback: split out of the initial bundle and prefetched once the page is idle
+ * or on the first user interaction, so Tone.start() runs synchronously inside the gesture.
  * Only one sequence plays at a time; `playingId` identifies it so buttons can show a stop state.
  */
 export function usePlayback() {
@@ -53,12 +66,45 @@ export function usePlayback() {
     setActiveIndex(null)
   }, [])
 
+  // Prefetch Tone after the page settles (idle after a short delay) or on the first gesture.
+  useEffect(() => {
+    if (loadedTone || toneModule) return
+    let idleId: number | undefined
+    const removeListeners = () => {
+      window.removeEventListener('pointerdown', onFirstGesture)
+      window.removeEventListener('keydown', onFirstGesture)
+    }
+    const onFirstGesture = () => {
+      removeListeners()
+      prefetchTone()
+    }
+    window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true })
+    window.addEventListener('keydown', onFirstGesture, { once: true, passive: true })
+
+    const delayId = window.setTimeout(() => {
+      if (loadedTone || toneModule) return
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(() => prefetchTone(), { timeout: 2000 })
+      } else {
+        prefetchTone()
+      }
+    }, PREFETCH_DELAY_MS)
+
+    return () => {
+      removeListeners()
+      window.clearTimeout(delayId)
+      if (idleId !== undefined && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId)
+      }
+    }
+  }, [])
+
   const play = useCallback(
     async (id: string, events: PlayEvent[], bpm = DEFAULT_BPM) => {
       stop()
       if (events.length === 0) return
       const gen = playGen.current
-      const Tone = await loadTone()
+      const Tone = loadedTone ?? (await loadTone())
       if (playGen.current !== gen) return
       await Tone.start()
       if (playGen.current !== gen) return
@@ -89,7 +135,7 @@ export function usePlayback() {
 
   /** A short single note, e.g. when a piano key is pressed. */
   const previewNote = useCallback(async (midi: number, quarters = 1, bpm = DEFAULT_BPM) => {
-    const Tone = await loadTone()
+    const Tone = loadedTone ?? (await loadTone())
     await Tone.start()
     if (!previewRef.current) previewRef.current = makeSynth(Tone)
     previewRef.current.triggerAttackRelease(

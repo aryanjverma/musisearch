@@ -31,10 +31,10 @@ There is no way to guarantee search rankings or Gemini / AI Overview recommendat
 - Accessibility fixes in `StaffEditor.tsx` (`role="group"` on the focusable editor container), `NoteInputToolbar.tsx` (`aria-hidden="true"` on hidden `<kbd>` chips and accidental symbols), `PianoKeyboard.tsx` & `FiltersPanel.tsx` (`aria-hidden="true"` on carets), and `styles.css` (`--muted` darkened `#71717a` → `#63636b` for WCAG AA contrast on `#f4f4f5`, example link target height ≥ 24px)
 
 ### Performance (`web/src/hooks/usePlayback.ts`)
-- Lazy-loaded `tone` via dynamic `import('tone')` on first play/preview gesture, matching how `opensheetmusicdisplay` is already lazy-loaded in `web/src/lib/osmd.ts`.
+- Split `tone` out of the initial bundle via dynamic `import('tone')` (matching how `opensheetmusicdisplay` is lazy-loaded in `web/src/lib/osmd.ts`), and prefetch it after mount when the page is idle (1.5 s delay + `requestIdleCallback` with `setTimeout` fallback) as well as on the first passive `pointerdown` / `keydown` event. Once resolved, the module is cached so `Tone.start()` runs synchronously inside the user gesture with no extra network fetch or `await` boundary.
 - Production bundle impact:
-  - Main JS chunk: `1,519.98 kB` (`629.14 kB` gzip) → `1,289.98 kB` (`571.58 kB` gzip) — **−230 kB raw / −57.6 kB gzip**
-  - Lazy Tone.js chunk: `340.77 kB` (`79.33 kB` gzip), loaded only on user gesture
+  - Main JS chunk: `1,519.98 kB` (`629.14 kB` gzip) → `1,290.62 kB` (`571.76 kB` gzip) — **−229 kB raw / −57.4 kB gzip**
+  - Lazy Tone.js chunk: `340.77 kB` (`79.33 kB` gzip), prefetched during idle or first interaction
   - Lazy OSMD chunk: unchanged (`1,473.84 kB` / `386.06 kB` gzip)
 
 ## Lighthouse before / after
@@ -52,7 +52,7 @@ Run locally with `npx lighthouse http://127.0.0.1:4179/` against `vite preview` 
 | Total Blocking Time (TBT) | 940 ms | **0 ms** |
 | Cumulative Layout Shift (CLS) | 0.024 | 0.019 |
 | Speed Index | 0.9 s | 0.8 s |
-| Script evaluation (main thread) | 1,078 ms | **127 ms** |
+| Script evaluation (main thread) | 1,078 ms | **131 ms** |
 | Total byte weight (initial load) | 618 KiB | **564 KiB** |
 
 Notes on remaining non-blocking Lighthouse items:
