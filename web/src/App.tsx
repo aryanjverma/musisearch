@@ -257,6 +257,13 @@ export default function App() {
       </header>
 
       <main className="layout">
+        <div className="intro">
+          <h1>Find sheet music by melody</h1>
+          <p className="muted">
+            Enter a few notes on the staff, piano, or keyboard to search ~70,000 public-domain scores in any key.
+          </p>
+        </div>
+
         <section className="query-col" aria-label="Melody query">
           <div className="panel">
             <div className="panel-head">
@@ -389,6 +396,7 @@ export default function App() {
         </section>
 
         <section className="results-col" aria-label="Results" aria-live="polite" ref={resultsRef}>
+          <h2 className="sr-only">Search results</h2>
           <ResultsList
             state={searchState}
             playback={playback}
@@ -396,6 +404,8 @@ export default function App() {
             hasFilters={filterCount > 0}
           />
         </section>
+
+        <AboutSection />
       </main>
 
       <footer className="site-footer">
@@ -418,6 +428,89 @@ export default function App() {
 }
 
 const REPO_URL = 'https://github.com/aryanjverma/musisearch'
+
+const FAQ_ITEMS = [
+  {
+    q: 'How do I find a song or sheet music by its melody?',
+    a: 'Enter at least four pitched notes on the staff editor, click the on-screen piano keyboard, or type note letters A–G on your computer keyboard, then press Search (or Enter). musisearch searches ~70,000 scores and shows the exact matching bars as rendered sheet music with playback.',
+  },
+  {
+    q: 'What is the difference between Any key and Exact key search?',
+    a: 'Exact key finds passages written in the same key you entered (in any octave). Any key searches by pitch intervals, so it finds the melody even if you remember it in a different key, and reports the transposition.',
+  },
+  {
+    q: 'What if I remember a wrong note or approximate rhythm?',
+    a: 'Search tolerates wrong, extra, and missing notes using local alignment, and compares rhythm as ratios between note lengths rather than exact tempo. You can also narrow results by instrument, key signature, time signature, tempo, or genre.',
+  },
+  {
+    q: 'Where do the sheet music scores come from?',
+    a: 'The catalog comes from the public-domain/CC0 subset of PDMX, a large-scale dataset of MusicXML scores covering piano, voice, strings, woodwinds, brass, guitar, and ensembles. musisearch keeps one arrangement per song.',
+  },
+  {
+    q: 'Is musisearch free and open source?',
+    a: 'Yes. musisearch is completely free to use online with no sign-up required, and its source code is MIT-licensed on GitHub.',
+  },
+] as const
+
+function AboutSection() {
+  return (
+    <section className="panel about" aria-labelledby="about-heading">
+      <div className="about-grid">
+        <div className="about-col">
+          <h2 id="about-heading">About musisearch</h2>
+          <p>
+            musisearch is a free melody finder for searching sheet music by melody or notes online. Enter a tune you
+            have in mind and it scans ~70,000 public-domain scores—piano, voice, strings, woodwinds, brass, guitar,
+            and ensembles—to show the exact bars where that passage appears.
+          </p>
+          <p>
+            Unlike audio song-recognition apps, it matches written notation directly. It checks the top line, bass
+            line, inner voices, and every part of an ensemble, highlights the matching measures in rendered sheet
+            music, and lets you play them back right in your browser.
+          </p>
+          <h3 className="about-subhead">How it works</h3>
+          <ol className="about-steps">
+            <li>
+              <strong>Enter a melody.</strong> Click notes onto the staff editor, tap the on-screen piano, or type
+              letters <kbd>A</kbd>–<kbd>G</kbd> on your keyboard (plus rhythm and rests).
+            </li>
+            <li>
+              <strong>Pick a key mode.</strong> Use <em>Any key</em> to find a song regardless of transposition, or{' '}
+              <em>Exact key</em> to match the key you entered.
+            </li>
+            <li>
+              <strong>Refine and listen.</strong> Filter by instrument, key signature, time signature, tempo, or
+              genre, then inspect the highlighted bars and press Play to verify the match.
+            </li>
+          </ol>
+          <p className="muted small">
+            Scores come from the public-domain/CC0 subset of{' '}
+            <a href="https://arxiv.org/abs/2409.10831" target="_blank" rel="noopener noreferrer">
+              PDMX
+            </a>
+            . Free, no sign-up, and open source (MIT) on{' '}
+            <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
+              GitHub
+            </a>
+            .
+          </p>
+        </div>
+
+        <div className="about-col about-faq">
+          <h2>Frequently asked questions</h2>
+          <dl>
+            {FAQ_ITEMS.map((item) => (
+              <Fragment key={item.q}>
+                <dt>{item.q}</dt>
+                <dd>{item.a}</dd>
+              </Fragment>
+            ))}
+          </dl>
+        </div>
+      </div>
+    </section>
+  )
+}
 
 function GitHubMark() {
   return (

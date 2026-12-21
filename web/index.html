@@ -2,12 +2,140 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>musisearch</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Melody Search — Find Sheet Music by Melody &amp; Notes | musisearch</title>
+    <meta
+      name="description"
+      content="Search ~70,000 public-domain sheet music scores by melody or notes. Enter a tune on a staff or piano, in any key, and play matching bars. Free, no sign-up."
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#1a6cff" />
+    <link rel="canonical" href="https://musisearch.vercel.app/" />
+    <!-- Google Search Console: replace the content value with your verification token and uncomment -->
+    <!-- <meta name="google-site-verification" content="YOUR_VERIFICATION_TOKEN" /> -->
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="musisearch" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:title" content="Melody Search — Find Sheet Music by Melody &amp; Notes | musisearch" />
+    <meta
+      property="og:description"
+      content="Search ~70,000 public-domain sheet music scores by melody or notes. Enter a tune on a staff or piano, in any key, and play matching bars. Free, no sign-up."
+    />
+    <meta property="og:url" content="https://musisearch.vercel.app/" />
+    <meta property="og:image" content="https://musisearch.vercel.app/og-image.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="musisearch melody search interface showing notes entered on a staff and matching sheet music results"
+    />
+
+    <!-- Twitter -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Melody Search — Find Sheet Music by Melody &amp; Notes | musisearch" />
+    <meta
+      name="twitter:description"
+      content="Search ~70,000 public-domain sheet music scores by melody or notes. Enter a tune on a staff or piano, in any key, and play matching bars. Free, no sign-up."
+    />
+    <meta name="twitter:image" content="https://musisearch.vercel.app/og-image.png" />
+    <meta
+      name="twitter:image:alt"
+      content="musisearch melody search interface showing notes entered on a staff and matching sheet music results"
+    />
+
+    <!-- Structured data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebApplication",
+            "name": "musisearch",
+            "alternateName": "musisearch Melody Search",
+            "url": "https://musisearch.vercel.app/",
+            "description": "Search ~70,000 public-domain sheet music scores by melody or notes. Enter a tune on a staff editor, on-screen piano, or computer keyboard, search in any key or the exact key, and view and play the matching bars.",
+            "applicationCategory": "MusicApplication",
+            "operatingSystem": "Any",
+            "browserRequirements": "Requires JavaScript",
+            "isAccessibleForFree": true,
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            },
+            "sameAs": "https://github.com/aryanjverma/musisearch"
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "How do I find a song or sheet music by its melody?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Enter at least four pitched notes on the staff editor, click the on-screen piano keyboard, or type note letters A–G on your computer keyboard, then press Search (or Enter). musisearch searches ~70,000 scores and shows the exact matching bars as rendered sheet music with playback."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What is the difference between Any key and Exact key search?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Exact key finds passages written in the same key you entered (in any octave). Any key searches by pitch intervals, so it finds the melody even if you remember it in a different key, and reports the transposition."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What if I remember a wrong note or approximate rhythm?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Search tolerates wrong, extra, and missing notes using local alignment, and compares rhythm as ratios between note lengths rather than exact tempo. You can also narrow results by instrument, key signature, time signature, tempo, or genre."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Where do the sheet music scores come from?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The catalog comes from the public-domain/CC0 subset of PDMX, a large-scale dataset of MusicXML scores covering piano, voice, strings, woodwinds, brass, guitar, and ensembles. musisearch keeps one arrangement per song."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is musisearch free and open source?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. musisearch is completely free to use online with no sign-up required, and its source code is MIT-licensed on GitHub."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <div style="max-width: 720px; margin: 2rem auto; padding: 1.5rem; font-family: system-ui, sans-serif; line-height: 1.5; color: #18181b;">
+        <h1>musisearch — Find sheet music by melody</h1>
+        <p>
+          musisearch is a free, open-source melody search tool that lets you search ~70,000 public-domain sheet music
+          scores by melody or notes. Enter a tune on the interactive staff editor, on-screen piano, or computer
+          keyboard to find matching bars in any key or the exact key, with playback and filters for instrument, key,
+          time signature, tempo, and genre.
+        </p>
+        <p>
+          JavaScript is required to use the interactive staff editor and melody search. Scores come from the
+          public-domain subset of <a href="https://arxiv.org/abs/2409.10831">PDMX</a>, and the source code is
+          available on <a href="https://github.com/aryanjverma/musisearch">GitHub</a>.
+        </p>
+      </div>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

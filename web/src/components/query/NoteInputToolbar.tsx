@@ -96,7 +96,7 @@ export function NoteInputToolbar(p: Props) {
             onClick={() => p.onValue(d)}
           >
             <Glyph char={NOTE_GLYPH[d]} baseline={25} />
-            <kbd>{DURATION_KEY[d]}</kbd>
+            <kbd aria-hidden="true">{DURATION_KEY[d]}</kbd>
           </button>
         ))}
         <button
@@ -110,7 +110,7 @@ export function NoteInputToolbar(p: Props) {
           onClick={p.onToggleDot}
         >
           <Glyph char={DOT_GLYPH} baseline={22} size={26} />
-          <kbd>.</kbd>
+          <kbd aria-hidden="true">.</kbd>
         </button>
         <button type="button" className={`nit-btn ${p.tripletActive ? 'on' : ''}`}
           aria-label="Triplet" aria-pressed={p.tripletActive}
@@ -118,13 +118,13 @@ export function NoteInputToolbar(p: Props) {
           title="Triplet (T): turns the selected note into 3 notes lasting as long — quarter → triplet eighths, half → triplet quarters. Delete a triplet's rest to remove the triplet."
           onMouseDown={keepFocus} onClick={p.onTriplet}>
           <span className="nit-tuplet" aria-hidden="true">3</span>
-          <kbd>T</kbd>
+          <kbd aria-hidden="true">T</kbd>
         </button>
       </div>
       <div className="nit-group">
         <button type="button" className="nit-btn" aria-label="Rest" title={p.editingSelected ? 'Add a rest after the selected note (0)' : 'Add a rest (0)'} onMouseDown={keepFocus} onClick={p.onRest}>
           <Glyph char={REST_GLYPH} baseline={17} />
-          <kbd>0</kbd>
+          <kbd aria-hidden="true">0</kbd>
         </button>
       </div>
       <div className="nit-group">
@@ -138,8 +138,8 @@ export function NoteInputToolbar(p: Props) {
             onMouseDown={keepFocus}
             onClick={() => p.onAccidental(k)}
           >
-            <span className="nit-acc">{ACC_GLYPH[k]}</span>
-            <kbd>{ACC_KEY[k]}</kbd>
+            <span className="nit-acc" aria-hidden="true">{ACC_GLYPH[k]}</span>
+            <kbd aria-hidden="true">{ACC_KEY[k]}</kbd>
           </button>
         ))}
       </div>

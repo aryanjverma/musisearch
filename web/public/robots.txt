@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://musisearch.vercel.app/sitemap.xml

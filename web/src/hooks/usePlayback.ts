@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import * as Tone from 'tone'
+import type { PolySynth } from 'tone'
 import { quartersToSeconds } from '../lib/music'
 
 const DEFAULT_BPM = 100
+
+type ToneModule = typeof import('tone')
+
+let toneModule: Promise<ToneModule> | null = null
+function loadTone(): Promise<ToneModule> {
+  if (!toneModule) toneModule = import('tone')
+  return toneModule
+}
 
 export interface PlayEvent {
   midi: number
@@ -14,7 +22,7 @@ export interface PlayEvent {
   index?: number
 }
 
-function makeSynth(): Tone.PolySynth {
+function makeSynth(Tone: ToneModule): PolySynth {
   const synth = new Tone.PolySynth(Tone.Synth, {
     oscillator: { type: 'triangle' },
     envelope: { attack: 0.005, decay: 0.25, sustain: 0.35, release: 0.6 },
@@ -24,17 +32,19 @@ function makeSynth(): Tone.PolySynth {
 }
 
 /**
- * Tone.js playback. The audio context is started on the first call (which must come from a user gesture: click or key).
+ * Tone.js playback (lazy-loaded on first user gesture so initial load stays lighter).
  * Only one sequence plays at a time; `playingId` identifies it so buttons can show a stop state.
  */
 export function usePlayback() {
   const [playingId, setPlayingId] = useState<string | null>(null)
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
-  const synthRef = useRef<Tone.PolySynth | null>(null)
-  const previewRef = useRef<Tone.PolySynth | null>(null)
+  const synthRef = useRef<PolySynth | null>(null)
+  const previewRef = useRef<PolySynth | null>(null)
   const timers = useRef<number[]>([])
+  const playGen = useRef(0)
 
   const stop = useCallback(() => {
+    playGen.current += 1
     timers.current.forEach((t) => clearTimeout(t))
     timers.current = []
     synthRef.current?.dispose() // disposing cancels every note already scheduled
@@ -47,8 +57,12 @@ export function usePlayback() {
     async (id: string, events: PlayEvent[], bpm = DEFAULT_BPM) => {
       stop()
       if (events.length === 0) return
+      const gen = playGen.current
+      const Tone = await loadTone()
+      if (playGen.current !== gen) return
       await Tone.start()
-      const synth = makeSynth()
+      if (playGen.current !== gen) return
+      const synth = makeSynth(Tone)
       synthRef.current = synth
       const t0 = Tone.now() + 0.05
       const first = Math.min(...events.map((e) => e.time))
@@ -75,8 +89,9 @@ export function usePlayback() {
 
   /** A short single note, e.g. when a piano key is pressed. */
   const previewNote = useCallback(async (midi: number, quarters = 1, bpm = DEFAULT_BPM) => {
+    const Tone = await loadTone()
     await Tone.start()
-    if (!previewRef.current) previewRef.current = makeSynth()
+    if (!previewRef.current) previewRef.current = makeSynth(Tone)
     previewRef.current.triggerAttackRelease(
       Tone.Frequency(midi, 'midi').toFrequency(),
       Math.min(1.2, quartersToSeconds(quarters, bpm)),

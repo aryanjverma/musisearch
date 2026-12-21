@@ -122,12 +122,12 @@ engine/            Rust library, API server (musisearch-server) and CLI (musisea
 web/               React + TypeScript (Vite): staff editor, filters, results with OpenSheetMusicDisplay
 corpus/            five sample scores for development
 deploy/            setup script, systemd unit, Caddyfile, Dockerfile
-docs/              design, benchmarks, deployment guide
+docs/              design, benchmarks, deployment and SEO guides
 ```
 
 ## Deploying
 
-The live site runs for free: the web app on Vercel and the API on an Oracle Cloud Always Free VM behind Caddy (automatic HTTPS). [`docs/DEPLOY.md`](docs/DEPLOY.md) is the step-by-step guide, including every server flag and environment variable.
+The live site runs for free: the web app on Vercel and the API on an Oracle Cloud Always Free VM behind Caddy (automatic HTTPS). [`docs/DEPLOY.md`](docs/DEPLOY.md) is the step-by-step guide, including every server flag and environment variable. See [`docs/SEO.md`](docs/SEO.md) for search-engine metadata, Lighthouse results, and the Search Console checklist.
 
 ## Contributing
 

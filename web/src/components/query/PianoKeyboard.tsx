@@ -47,7 +47,7 @@ export function PianoKeyboard({ active, onNote, open, onToggle, replacing: _repl
     <div className="keyboard-wrap">
       <div className="keyboard-toolbar">
         <button type="button" className="filters-toggle" aria-expanded={open} onClick={onToggle} onMouseDown={(e) => e.preventDefault()}>
-          <span className="caret">{open ? '▾' : '▸'}</span>
+          <span className="caret" aria-hidden="true">{open ? '▾' : '▸'}</span>
           <span className="small">Piano keyboard</span>
         </button>
       </div>

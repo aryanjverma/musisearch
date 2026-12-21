@@ -531,6 +531,7 @@ export function StaffEditor(p: Props) {
     <div
       ref={wrapRef}
       className="staff-editor input-mode"
+      role="group"
       tabIndex={0}
       aria-label="Melody staff editor"
     >
