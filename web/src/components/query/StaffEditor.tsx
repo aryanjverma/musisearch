@@ -363,6 +363,7 @@ export function StaffEditor(p: Props) {
   const [hover, setHover] = useState<{ system: number; d: number } | null>(null)
   const [dragShow, setDragShow] = useState<{ index: number; midi: number } | null>(null)
   const dragRef = useRef<Drag | null>(null)
+  const pendingInsertRef = useRef<{ pointerId: number; midi: number } | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -513,10 +514,22 @@ export function StaffEditor(p: Props) {
     }
     // Empty staff: add a note at that pitch right after the selected note.
     const system = caret ? caret.system : systemAt(y)
-    p.onInsert(clampMidi(diatonicToMidi(diatonicAt(system, y), p.keyFifths)))
+    const insertMidi = clampMidi(diatonicToMidi(diatonicAt(system, y), p.keyFifths))
+    if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+      pendingInsertRef.current = { pointerId: e.pointerId, midi: insertMidi }
+      return
+    }
+    p.onInsert(insertMidi)
   }
 
   const endDrag = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const pending = pendingInsertRef.current
+    if (pending && pending.pointerId === e.pointerId) {
+      pendingInsertRef.current = null
+      // A cancelled touch (e.g. the browser took it over for scrolling) adds nothing.
+      if (e.type === 'pointerup') p.onInsert(pending.midi)
+      return
+    }
     const drag = dragRef.current
     if (!drag || drag.pointerId !== e.pointerId) return
     dragRef.current = null

@@ -34,9 +34,18 @@ export function PianoKeyboard({ active, onNote, open, onToggle, replacing: _repl
         style={style}
         title={name}
         aria-label={name}
-        onMouseDown={(e) => {
+        onPointerDown={(e) => {
+          if (e.button !== 0) return
           e.preventDefault() // keep focus where it is so keyboard shortcuts keep working
-          onNote(m)
+          // Mouse pointerdown is activating; touch/pen must wait for pointerup (HTML user activation).
+          if (e.pointerType === 'mouse') onNote(m)
+        }}
+        onPointerUp={(e) => {
+          if (e.button !== 0) return
+          if (e.pointerType !== 'mouse') {
+            e.preventDefault()
+            onNote(m)
+          }
         }}
       >
         {!black && m % 12 === 0 && <span className="key-c">{name}</span>}
