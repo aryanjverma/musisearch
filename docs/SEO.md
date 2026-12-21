@@ -10,7 +10,7 @@ There is no way to guarantee search rankings or Gemini / AI Overview recommendat
 - Descriptive `<title>`: `Search for Sheet Music by Melody & Notes | musisearch`
 - 155-character `<meta name="description">`, `<meta name="robots" content="index, follow">`, `<meta name="theme-color" content="#1a6cff">`, and `<link rel="canonical" href="https://musisearch.vercel.app/">`
 - Open Graph (`og:*`) and Twitter (`twitter:*`) social card tags pointing to `https://musisearch.vercel.app/og-image.png`
-- Commented placeholder for the Google Search Console `<meta name="google-site-verification" ...>` token
+- Google Search Console verification `<meta name="google-site-verification" ...>` tag (verified 2026-12-20)
 - JSON-LD `@graph` structured data:
   - `WebApplication` (`MusicApplication`, `operatingSystem: "Any"`, free `Offer`, `isAccessibleForFree: true`, `sameAs` GitHub repo)
   - `FAQPage` matching the five visible FAQ items in `web/src/App.tsx` verbatim
