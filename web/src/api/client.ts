@@ -77,6 +77,16 @@ export async function getFacets(): Promise<FacetsResponse> {
   return request('/api/facets')
 }
 
+export async function getSong(songId: string, signal?: AbortSignal): Promise<SongSummary> {
+  if (mock) return (await mock).mockSong(songId)
+  return request(`/api/songs/${encodeURIComponent(songId)}`, { signal })
+}
+
+/** Absolute URL to download a song's score file. */
+export function songFileUrl(song: Pick<SongSummary, 'fileUrl'>): string {
+  return fileUrl(song)
+}
+
 export async function getLineNotes(
   songId: string,
   lineId: number,

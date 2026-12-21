@@ -1219,3 +1219,46 @@ input[type='number'] {
   font-weight: 500;
   cursor: help;
 }
+
+/* ---------- score page ---------- */
+.score-page .brand-name {
+  text-decoration: none;
+}
+a.btn {
+  color: var(--text);
+  text-decoration: none;
+}
+a.btn.text {
+  color: var(--accent);
+}
+.back-link {
+  padding-left: 0;
+}
+.score-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+.score-title {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+.score-title h1 {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.score-title p {
+  margin: 0;
+}
+.score-full {
+  padding: 0.75rem 0.5rem;
+}
+.score-full .skeleton {
+  height: 60vh;
+}

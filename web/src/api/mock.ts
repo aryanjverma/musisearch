@@ -300,6 +300,10 @@ function findSong(id: string): CatSong {
 
 // ---- endpoints ----
 
+export async function mockSong(songId: string): Promise<SongSummary> {
+  return delay(findSong(songId).summary)
+}
+
 export function mockHealth(): Promise<HealthResponse> {
   const lines = catalog.flatMap((s) => s.lines)
   return delay({

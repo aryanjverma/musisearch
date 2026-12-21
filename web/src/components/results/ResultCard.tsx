@@ -5,6 +5,7 @@ import { PianoRollExcerpt } from './PianoRoll'
 import { ScoreBar } from './ScoreBar'
 import { ScoreExcerpt } from './ScoreExcerpt'
 import { ThemeBadge } from './ThemeBadge'
+import { onLinkClick, scorePath } from '../../lib/route'
 
 interface Props {
   result: SearchResult
@@ -78,6 +79,9 @@ export function ResultCard({ result, mode, playback }: Props) {
         <button type="button" className="btn text small" onClick={onPlay}>
           {playing ? 'Stop' : 'Play'}
         </button>
+        <a className="btn text small" href={scorePath(song)} onClick={onLinkClick}>
+          View full score
+        </a>
       </footer>
     </article>
   )

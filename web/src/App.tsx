@@ -31,7 +31,8 @@ const QUERY_PLAY_ID = 'query'
 
 type Health = { status: 'checking' } | { status: 'ok'; data: HealthResponse } | { status: 'down'; message: string }
 
-export default function App() {
+/** `active` is false while another page (a song's score) is shown: global shortcuts are off then. */
+export default function App({ active = true }: { active?: boolean }) {
   const [q, dispatch] = useReducer(queryReducer, initialQueryState)
   const [mode, setMode] = useState<Mode>('exact')
   const [filters, setFilters] = useState<Filters>({})
@@ -43,6 +44,8 @@ export default function App() {
   const [flashDone, setFlashDone] = useState(0)
   const [pianoOpen, setPianoOpen] = useState(true)
   const playback = usePlayback()
+  /** Skip the next `q.sound` effect preview when we already previewed inside the same tap. */
+  const skipNextSoundPreview = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
   const resultsRef = useRef<HTMLElement | null>(null)
 
@@ -142,7 +145,9 @@ export default function App() {
   useEffect(() => {
     const sound = q.sound
     if (!sound) return
-    void previewNote(sound.midi, Math.min(1, durRef.current))
+    // Piano and staff taps preview inside the tap itself (mobile audio activation); don't play it twice.
+    if (skipNextSoundPreview.current) skipNextSoundPreview.current = false
+    else void previewNote(sound.midi, Math.min(1, durRef.current))
     const t = window.setTimeout(() => setFlashDone(sound.seq), 220)
     return () => clearTimeout(t)
   }, [q.sound, previewNote])
@@ -196,12 +201,14 @@ export default function App() {
 
   // Global keyboard shortcuts (registered once; always calls the latest runCommand).
   const commandRef = useRef(runCommand)
+  const activeRef = useRef(active)
   useEffect(() => {
     commandRef.current = runCommand
-  }, [runCommand])
+    activeRef.current = active
+  }, [runCommand, active])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || isTypingTarget(e.target)) return
+      if (!activeRef.current || e.defaultPrevented || isTypingTarget(e.target)) return
       const cmd = mapKey(e)
       if (!cmd) return
       const el = e.target as HTMLElement | null
@@ -320,7 +327,11 @@ export default function App() {
               timeSig={q.timeSig}
               clef={q.clef}
               playingIndex={playback.playingId === QUERY_PLAY_ID ? playback.activeIndex : null}
-              onInsert={(midi) => dispatch({ type: 'insertNote', midi })}
+              onInsert={(midi) => {
+                skipNextSoundPreview.current = true
+                void previewNote(midi, 0.5)
+                dispatch({ type: 'insertNote', midi })
+              }}
               onSelect={(index, extend) => dispatch({ type: 'select', index, extend })}
               onSetPitch={(index, midi) => dispatch({ type: 'setPitch', index, midi })}
               onPreview={(midi) => void previewNote(midi, 0.5)}
@@ -341,7 +352,11 @@ export default function App() {
             </div>
             <PianoKeyboard
               active={keyboardActive}
-              onNote={(midi) => dispatch({ type: 'addNote', midi })}
+              onNote={(midi) => {
+                skipNextSoundPreview.current = true
+                void previewNote(midi, Math.min(1, durRef.current))
+                dispatch({ type: 'addNote', midi })
+              }}
               open={pianoOpen}
               onToggle={() => setPianoOpen((o) => !o)}
               replacing={false}
