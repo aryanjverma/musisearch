@@ -2,7 +2,7 @@
 
 **Find sheet music by melody.** Type or play a tune with the rhythm you remember, and musisearch finds the scores that contain it, then shows the exact bars where it appears.
 
-**[Try it: musisearch.vercel.app](https://musisearch.vercel.app)**
+**[Try it: musisearch.app](https://musisearch.app)**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/engine-Rust-b7410e)

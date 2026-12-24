@@ -3,7 +3,7 @@
 A setup that costs $0 a month:
 
 ```
-browser ──► Vercel (static web/dist)                      https://musisearch.vercel.app
+browser ──► Vercel (static web/dist)                      https://musisearch.app
    │
    └──────► Caddy (HTTPS, Let's Encrypt) on an Oracle VM   https://musisearch.duckdns.org
               └──► musisearch-server on 127.0.0.1:8080
@@ -189,14 +189,14 @@ npx vercel --prod
 The browser calls the API from the Vercel origin, so the server must allow it. In `/etc/musisearch.env`:
 
 ```sh
-MUSISEARCH_ALLOWED_ORIGINS=https://musisearch.vercel.app,https://musisearch.example.com
+MUSISEARCH_ALLOWED_ORIGINS=https://musisearch.app,https://www.musisearch.app
 ```
 
 Use the exact scheme and host, with no path and no trailing slash. List every origin you use (custom domain, `http://localhost:5173` only if you want local dev against production). Vercel *preview* deployments get their own URLs and are blocked unless you add them. Then:
 
 ```sh
 sudo systemctl restart musisearch
-curl -sI -H 'Origin: https://musisearch.vercel.app' https://yourname.duckdns.org/api/health | grep -i access-control
+curl -sI -H 'Origin: https://musisearch.app' https://yourname.duckdns.org/api/health | grep -i access-control
 ```
 
 ---
@@ -223,7 +223,7 @@ The server also detects a stale snapshot on startup and rebuilds it by itself (s
 docker build -f deploy/Dockerfile -t musisearch .
 docker run -d --name musisearch --restart unless-stopped -p 127.0.0.1:8080:8080 \
   -v /srv/musisearch/data:/data \
-  -e MUSISEARCH_ALLOWED_ORIGINS=https://musisearch.vercel.app -e MUSISEARCH_TRUST_PROXY=1 \
+  -e MUSISEARCH_ALLOWED_ORIGINS=https://musisearch.app -e MUSISEARCH_TRUST_PROXY=1 \
   musisearch
 # snapshot built by the same image:
 docker run --rm -v /srv/musisearch/data:/data musisearch musisearch --corpus /data/corpus build-index --out /data/index.msidx
