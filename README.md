@@ -1,6 +1,6 @@
 # musisearch
 
-**Find sheet music by melody.** Type or play a tune with the rhythm you remember, and musisearch finds the scores that contain it, then shows the exact bars where it appears.
+**Find sheet music by melody.** Hum, type or play a tune with the rhythm you remember, and musisearch finds the scores that contain it, then shows the exact bars where it appears.
 
 **[Try it: musisearch.app](https://musisearch.app)**
 
@@ -11,6 +11,7 @@
 ![musisearch: a melody entered on the staff and the matching scores](docs/screenshot.png)
 
 - **~70,000 public-domain scores** from [PDMX](https://zenodo.org/records/15571083): piano, voice, strings, winds, brass, guitar and more, one arrangement per song
+- **Hum to search:** hum or sing a tune and it is turned into notes in your browser; the audio never leaves your device
 - **Exact or relative match:** find the exact pitches you entered (in any octave), or the same melody starting on any note
 - **Forgiving:** tolerates wrong, extra and missing notes, and an approximate rhythm
 - **Finds melodies anywhere in a score:** top line, bass line, inner voices and every part of an ensemble
@@ -138,7 +139,7 @@ cd engine && cargo test && cargo clippy --all-targets && cargo fmt --check
 cd web && npm test && npm run lint && npm run build
 ```
 
-Ideas: MIDI file upload and humming input, more score sources (OpenScore, Mutopia), and a lighter index for smaller servers.
+Ideas: MIDI file upload, more score sources (OpenScore, Mutopia), and a lighter index for smaller servers.
 
 ## Acknowledgements
 

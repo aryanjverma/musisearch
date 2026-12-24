@@ -240,6 +240,7 @@ interface SearchResponse { results: SearchResult[]; queryNoteCount: number; mode
   - `state/queryReducer.ts` handles editing and undo/redo.
   - `lib/music.ts` and `lib/keymap.ts`.
   - `hooks/usePlayback.ts` handles playback with Tone.js.
+  - `hooks/useHumming.ts` records the microphone (at most 20 s) and `lib/humming.ts` turns it into notes in a Web Worker: YIN pitch tracking with Viterbi smoothing, note segmentation, joint rounding to semitones (allows for off-key and drifting singers), then tempo estimation and rhythm quantization. The server only receives a normal relative-mode search.
 - **Components:**
   - **Query side:** PianoKeyboard, DurationPicker, NoteList, QueryBar (exact/any toggle), FiltersPanel.
   - **Results side:** ResultsList, ResultCard, ThemeBadge, ScoreExcerpt (OSMD rendering of the matched measures with highlights) and PianoRoll (for MIDI results).

@@ -109,17 +109,29 @@ async function waitForContextRunning(raw: AudioContext): Promise<void> {
   })
 }
 
+let microphoneInUse = false
+
+/** iOS refuses the microphone while the page's audio session is playback-only, so switch it around recordings. */
+export function setMicrophoneSession(on: boolean): void {
+  microphoneInUse = on
+  setAudioSessionType()
+}
+
+function setAudioSessionType(): void {
+  try {
+    const nav = navigator as Navigator & { audioSession?: { type: string } }
+    if (nav.audioSession) nav.audioSession.type = microphoneInUse ? 'play-and-record' : 'playback'
+  } catch {
+    // ignore
+  }
+}
+
 /**
  * Resume / unlock Web Audio inside a user-gesture handler (touchend, click, key, mouse down).
  * Must run synchronously at the start of those handlers — before any `await`.
  */
 export function unlockAudio(): void {
-  try {
-    const nav = navigator as Navigator & { audioSession?: { type: string } }
-    if (nav.audioSession) nav.audioSession.type = 'playback'
-  } catch {
-    // ignore
-  }
+  setAudioSessionType()
 
   if (!silentUnlockAudio) {
     silentUnlockAudio = new Audio(getSilentWavDataUrl())

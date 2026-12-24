@@ -273,6 +273,41 @@ kbd {
   padding: 0 4px;
 }
 
+/* ---------- humming ---------- */
+.hum {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  flex-wrap: wrap;
+  min-height: 32px;
+}
+.hum > .small[role='status'] {
+  flex: 1 1 180px;
+}
+.btn.recording {
+  border-color: var(--bad);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.hum-level {
+  flex: 1 1 24px;
+  max-width: 220px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.hum-level > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+.hum-time {
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---------- controls ---------- */
 .btn {
   display: inline-flex;

@@ -1,15 +1,18 @@
 import { Fragment, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { ApiError, errorMessage, getFacets, getHealth, MOCK_MODE, search } from './api/client'
-import type { FacetsResponse, Filters, HealthResponse, Mode } from './api/types'
+import type { FacetsResponse, Filters, HealthResponse, Mode, QueryNote } from './api/types'
 import { FiltersPanel } from './components/query/FiltersPanel'
 import { activeFilterCount, cleanFilters } from './lib/filters'
+import { HumRecorder } from './components/query/HumRecorder'
 import { NoteInputToolbar } from './components/query/NoteInputToolbar'
 import { PianoKeyboard } from './components/query/PianoKeyboard'
 import { QueryBar } from './components/query/QueryBar'
 import { StaffEditor } from './components/query/StaffEditor'
 import { ResultsList, type SearchState } from './components/results/ResultsList'
+import { useHumming } from './hooks/useHumming'
 import { sequenceToEvents, usePlayback } from './hooks/usePlayback'
 import { EXAMPLES } from './lib/examples'
+import type { TranscribedNote } from './lib/humming'
 import { isTypingTarget, mapKey, SHORTCUTS, type KeyCommand } from './lib/keymap'
 import { DURATION_LABEL, durationQuarters } from './lib/music'
 import { spell, spelledName } from './lib/pitch'
@@ -71,8 +74,8 @@ export default function App({ active = true }: { active?: boolean }) {
   }, [healthOk, healthDownMsg, facets])
 
   const runSearch = useCallback(
-    async (m: Mode = mode, f: Filters = filters) => {
-      if (pitched < MIN_QUERY_NOTES) return
+    async (m: Mode = mode, f: Filters = filters, notes: QueryNote[] = queryNotes) => {
+      if (pitchedCount(notes) < MIN_QUERY_NOTES) return
       abortRef.current?.abort()
       const ctrl = new AbortController()
       abortRef.current = ctrl
@@ -81,7 +84,7 @@ export default function App({ active = true }: { active?: boolean }) {
         previous: s.status === 'done' ? s.response : s.status === 'loading' ? s.previous : null,
       }))
       try {
-        const response = await search({ notes: queryNotes, mode: m, filters: cleanFilters(f), limit: 20 }, ctrl.signal)
+        const response = await search({ notes, mode: m, filters: cleanFilters(f), limit: 20 }, ctrl.signal)
         if (ctrl.signal.aborted) return
         setSearchState({ status: 'done', response })
         // A successful search means the server is up, even if the health check failed earlier.
@@ -91,7 +94,7 @@ export default function App({ active = true }: { active?: boolean }) {
         setSearchState({ status: 'error', message: errorMessage(e), code: e instanceof ApiError ? e.code : 'unknown' })
       }
     },
-    [mode, filters, pitched, queryNotes],
+    [mode, filters, queryNotes],
   )
 
   // Health check on start, and again after a successful search while the server looked offline.
@@ -136,6 +139,23 @@ export default function App({ active = true }: { active?: boolean }) {
     else void playback.play(QUERY_PLAY_ID, sequenceToEvents(queryNotes))
   }, [playback, queryNotes])
 
+  // A hum becomes the query and is searched right away. People rarely hum in the original key: relative match.
+  const humming = useHumming((transcribed: TranscribedNote[]) => {
+    const notes = transcribed.slice(0, MAX_QUERY_NOTES)
+    dispatch({ type: 'load', notes })
+    setMode('any')
+    const query = notes.map((n) => ({ midi: n.midi, duration: durationQuarters(n.value, n.dotted) }))
+    void runSearch('any', filters, query)
+  })
+  const { cancel: cancelHumming } = humming
+  useEffect(() => {
+    if (!active) cancelHumming()
+  }, [active, cancelHumming])
+  const startHumming = () => {
+    playback.stop()
+    void humming.start()
+  }
+
   // Audible + visual feedback whenever a pitch is entered or changed (letters, clicks, arrows, piano, drag).
   const { previewNote } = playback
   const durRef = useRef(durationQuarters(q.value, q.dotted))
@@ -155,6 +175,12 @@ export default function App({ active = true }: { active?: boolean }) {
 
   const runCommand = useCallback(
     (cmd: KeyCommand) => {
+      if (humming.state.status !== 'idle') {
+        // While recording, keys only end it: note previews and playback would be recorded too.
+        if (cmd.type === 'escape') humming.cancel()
+        else if (cmd.type === 'search' || cmd.type === 'play') humming.finish()
+        return
+      }
       switch (cmd.type) {
         case 'escape':
           return dispatch({ type: 'escape' })
@@ -196,7 +222,7 @@ export default function App({ active = true }: { active?: boolean }) {
           return void runSearch()
       }
     },
-    [togglePlayQuery, runSearch],
+    [togglePlayQuery, runSearch, humming],
   )
 
   // Global keyboard shortcuts (registered once; always calls the latest runCommand).
@@ -267,7 +293,7 @@ export default function App({ active = true }: { active?: boolean }) {
         <div className="intro">
           <h1>Find sheet music by melody</h1>
           <p className="muted">
-            Enter a few notes on the staff, piano, or keyboard to search ~70,000 public-domain scores in any key.
+            Hum a tune, or enter a few notes on the staff, piano, or keyboard, to search ~70,000 public-domain scores in any key.
           </p>
         </div>
 
@@ -291,6 +317,7 @@ export default function App({ active = true }: { active?: boolean }) {
                 ))}
               </div>
             </div>
+            <HumRecorder humming={humming} onStart={startHumming} />
             <NoteInputToolbar
               value={q.value}
               dotted={q.dotted}
@@ -488,7 +515,7 @@ function AboutSection() {
           <h3 className="about-subhead">How it works</h3>
           <ol className="about-steps">
             <li>
-              <strong>Enter a melody.</strong> Click notes onto the staff editor, tap the on-screen piano, or type
+              <strong>Enter a melody.</strong> Hum it into your microphone, click notes onto the staff editor, tap the on-screen piano, or type
               letters <kbd>A</kbd>–<kbd>G</kbd> on your keyboard (plus rhythm and rests).
             </li>
             <li>

@@ -12,7 +12,7 @@ npm run lint       # oxlint
 ```
 
 Layout: `src/api` (types, client, mock), `src/state` (query reducer with undo/redo), `src/lib` (music math, keymap,
-MusicXML generation, OSMD helpers), `src/hooks` (Tone.js playback, in-view), `src/components/{query,results}`.
+MusicXML generation, OSMD helpers), `src/hooks` (Tone.js playback, humming recorder, in-view), `src/components/{query,results}`.
 
 ## Configuration
 

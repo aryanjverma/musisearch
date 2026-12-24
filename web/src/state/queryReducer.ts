@@ -457,6 +457,6 @@ export function toQueryNotes(notes: EditorNote[]): QueryNote[] {
   return notes.map((n) => ({ midi: n.midi, duration: noteQuarters(n) }))
 }
 
-export function pitchedCount(notes: EditorNote[]): number {
+export function pitchedCount(notes: { midi: number | null }[]): number {
   return notes.filter((n) => n.midi !== null).length
 }
